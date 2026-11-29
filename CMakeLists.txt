@@ -1,0 +1,20 @@
+cmake_minimum_required(VERSION 3.14)
+project(3ds_rom_reader VERSION 0.1.0 LANGUAGES C)
+
+add_subdirectory(lib)
+
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+    add_subdirectory(viewer-cli)
+    include(CTest)
+    if(BUILD_TESTING)
+        add_executable(3dsrom_test tests/3dsrom_test.c)
+        target_link_libraries(3dsrom_test PRIVATE 3dsrom::3dsrom)
+        add_test(NAME 3dsrom_test COMMAND 3dsrom_test)
+        add_test(NAME viewer_cli_test
+            COMMAND ${CMAKE_COMMAND}
+                -DVIEWER=$<TARGET_FILE:3dsrom-viewer>
+                -DFIXTURE_GENERATOR=$<TARGET_FILE:3dsrom_test>
+                -DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/viewer_cli_test.cmake)
+    endif()
+endif()
