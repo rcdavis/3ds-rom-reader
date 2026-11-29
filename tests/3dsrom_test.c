@@ -1,0 +1,161 @@
+#include "3dsrom.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(x) do { if (!(x)) { \
+    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); exit(1); \
+} } while (0)
+
+static void put32(unsigned char *p, uint32_t n)
+{
+    p[0] = (unsigned char)n;
+    p[1] = (unsigned char)(n >> 8);
+    p[2] = (unsigned char)(n >> 16);
+    p[3] = (unsigned char)(n >> 24);
+}
+
+static void fixture(const char *path, int encrypted, int bad_file, int cycle)
+{
+    unsigned char image[0x3000] = {0};
+    unsigned char *n = image + 0x200, *iv = image + 0x400, *l = image + 0x1400;
+    unsigned char *dirs = l + 0x40, *files = l + 0x80;
+    FILE *f;
+    memcpy(image + 0x100, "NCSD", 4);
+    put32(image + 0x120, 1);
+    put32(image + 0x124, 23);
+    memcpy(n + 0x100, "NCCH", 4);
+    put32(n + 0x104, 23);
+    n[0x18f] = encrypted ? 0 : 4;
+    put32(n + 0x1b0, 1);
+    put32(n + 0x1b4, 22);
+    memcpy(iv, "IVFC", 4);
+    put32(iv + 4, 0x10000);
+    put32(iv + 8, 0x20);
+    put32(iv + 0x44, 0x400);
+    put32(iv + 0x4c, 12);
+    put32(l, 0x28);
+    put32(l + 0x0c, 0x40);
+    put32(l + 0x10, 0x40);
+    put32(l + 0x1c, 0x80);
+    put32(l + 0x20, 0x40);
+    put32(l + 0x24, 0xc0);
+    put32(dirs + 4, UINT32_MAX);
+    put32(dirs + 8, 24);
+    put32(dirs + 12, UINT32_MAX);
+    put32(dirs + 24, 0);
+    put32(dirs + 28, cycle ? 24 : UINT32_MAX);
+    put32(dirs + 32, UINT32_MAX);
+    put32(dirs + 36, 0);
+    put32(dirs + 44, 6);
+    dirs[48] = 's'; dirs[50] = 'u'; dirs[52] = 'b';
+    put32(files, 24);
+    put32(files + 4, UINT32_MAX);
+    put32(files + 8, bad_file ? 0x400 : 0);
+    put32(files + 16, 5);
+    put32(files + 28, 8);
+    files[32] = 'x'; files[34] = 0xe9;
+    files[36] = 0x3d; files[37] = 0xd8; files[38] = 0x00; files[39] = 0xde;
+    memcpy(l + 0xc0, "hello", 5);
+    f = fopen(path, "wb");
+    CHECK(f != NULL);
+    CHECK(fwrite(image, 1, sizeof(image), f) == sizeof(image));
+    CHECK(fclose(f) == 0);
+}
+
+static void patch_byte(const char *path, long offset, unsigned char value)
+{
+    FILE *f = fopen(path, "r+b");
+    CHECK(f != NULL);
+    CHECK(fseek(f, offset, SEEK_SET) == 0);
+    CHECK(fwrite(&value, 1, 1, f) == 1);
+    CHECK(fclose(f) == 0);
+}
+
+struct state { rom3ds_entry file; rom3ds_directory dir; int count; };
+static int collect(const rom3ds_entry *entry, void *user)
+{
+    struct state *s = user;
+    ++s->count;
+    if (entry->type == ROM3DS_DIRECTORY) {
+        CHECK(strcmp(entry->name, "sub") == 0);
+        s->dir = entry->directory;
+    } else {
+        CHECK(strcmp(entry->name, "x\xc3\xa9\xf0\x9f\x98\x80") == 0);
+        s->file = *entry;
+        s->file.name = NULL;
+    }
+    return 0;
+}
+
+struct walk_state { rom3ds *rom; unsigned long files, dirs; unsigned depth; };
+static int walk(const rom3ds_entry *entry, void *user)
+{
+    struct walk_state *s = user;
+    if (entry->type == ROM3DS_DIRECTORY) {
+        CHECK(s->depth < 100);
+        ++s->dirs;
+        ++s->depth;
+        CHECK(rom3ds_list(s->rom, entry->directory, walk, s) == ROM3DS_OK);
+        --s->depth;
+    } else {
+        unsigned char byte;
+        ++s->files;
+        if (entry->size) CHECK(rom3ds_read(s->rom, entry, 0, &byte, 1) == ROM3DS_OK);
+    }
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    const char *path = "3dsrom-test-fixture.3ds";
+    rom3ds *rom = NULL;
+    struct state s = {0};
+    char buffer[5];
+    if (argc == 2) {
+        struct walk_state w = {0};
+        CHECK(rom3ds_open(argv[1], &w.rom) == ROM3DS_OK);
+        CHECK(rom3ds_list(w.rom, ROM3DS_ROOT, walk, &w) == ROM3DS_OK);
+        printf("Read %lu files in %lu directories\n", w.files, w.dirs);
+        CHECK(w.files > 0);
+        rom3ds_close(w.rom);
+        return 0;
+    }
+    fixture(path, 0, 0, 0);
+    CHECK(rom3ds_open(path, &rom) == ROM3DS_OK);
+    CHECK(rom3ds_list(rom, ROM3DS_ROOT, collect, &s) == ROM3DS_OK);
+    CHECK(s.count == 1 && s.dir == 24);
+    CHECK(rom3ds_list(rom, s.dir, collect, &s) == ROM3DS_OK);
+    CHECK(s.count == 2 && s.file.size == 5);
+    CHECK(rom3ds_read(rom, &s.file, 0, buffer, sizeof(buffer)) == ROM3DS_OK);
+    CHECK(memcmp(buffer, "hello", 5) == 0);
+    CHECK(rom3ds_read(rom, &s.file, 2, buffer, 3) == ROM3DS_OK);
+    CHECK(memcmp(buffer, "llo", 3) == 0);
+    CHECK(rom3ds_read(rom, &s.file, 4, buffer, 2) == ROM3DS_INVALID_ARGUMENT);
+    rom3ds_close(rom);
+
+    fixture(path, 1, 0, 0);
+    CHECK(rom3ds_open(path, &rom) == ROM3DS_ENCRYPTED && rom == NULL);
+    fixture(path, 0, 1, 0);
+    CHECK(rom3ds_open(path, &rom) == ROM3DS_OK);
+    CHECK(rom3ds_list(rom, 24, collect, &s) == ROM3DS_INVALID_FORMAT);
+    rom3ds_close(rom);
+    fixture(path, 0, 0, 1);
+    CHECK(rom3ds_open(path, &rom) == ROM3DS_OK);
+    CHECK(rom3ds_list(rom, ROM3DS_ROOT, collect, &s) == ROM3DS_INVALID_FORMAT);
+    rom3ds_close(rom);
+    fixture(path, 0, 0, 0);
+    patch_byte(path, 0x1400 + 0x80 + 37, 0xdc);
+    CHECK(rom3ds_open(path, &rom) == ROM3DS_OK);
+    CHECK(rom3ds_list(rom, 24, collect, &s) == ROM3DS_INVALID_FORMAT);
+    rom3ds_close(rom);
+    fixture(path, 0, 0, 0);
+    patch_byte(path, 0x200 + 0x1b0, 0);
+    CHECK(rom3ds_open(path, &rom) == ROM3DS_NO_ROMFS && rom == NULL);
+    fixture(path, 0, 0, 0);
+    patch_byte(path, 0x100, 0);
+    CHECK(rom3ds_open(path, &rom) == ROM3DS_INVALID_FORMAT && rom == NULL);
+    CHECK(remove(path) == 0);
+    return 0;
+}

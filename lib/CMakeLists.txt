@@ -1,0 +1,8 @@
+add_library(3dsrom STATIC src/3dsrom.c)
+add_library(3dsrom::3dsrom ALIAS 3dsrom)
+target_include_directories(3dsrom PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_features(3dsrom PUBLIC c_std_99)
+
+if(NOT WIN32)
+    target_compile_definitions(3dsrom PRIVATE _FILE_OFFSET_BITS=64 _POSIX_C_SOURCE=200809L)
+endif()
