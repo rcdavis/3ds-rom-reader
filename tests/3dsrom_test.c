@@ -113,6 +113,22 @@ int main(int argc, char **argv)
     rom3ds *rom = NULL;
     struct state s = {0};
     char buffer[5];
+    if (argc == 3 && strcmp(argv[1], "--make-cli-fixtures") == 0) {
+        char path_buffer[4096];
+        int n = snprintf(path_buffer, sizeof(path_buffer), "%s/cli-valid.3ds", argv[2]);
+        CHECK(n > 0 && (size_t)n < sizeof(path_buffer));
+        fixture(path_buffer, 0, 0, 0);
+        n = snprintf(path_buffer, sizeof(path_buffer), "%s/cli-encrypted.3ds", argv[2]);
+        CHECK(n > 0 && (size_t)n < sizeof(path_buffer));
+        fixture(path_buffer, 1, 0, 0);
+        n = snprintf(path_buffer, sizeof(path_buffer), "%s/cli-corrupt.3ds", argv[2]);
+        CHECK(n > 0 && (size_t)n < sizeof(path_buffer));
+        fixture(path_buffer, 0, 1, 0);
+        n = snprintf(path_buffer, sizeof(path_buffer), "%s/cli-cycle.3ds", argv[2]);
+        CHECK(n > 0 && (size_t)n < sizeof(path_buffer));
+        fixture(path_buffer, 0, 0, 1);
+        return 0;
+    }
     if (argc == 2) {
         struct walk_state w = {0};
         CHECK(rom3ds_open(argv[1], &w.rom) == ROM3DS_OK);

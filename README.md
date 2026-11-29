@@ -60,3 +60,17 @@ concurrently. Always check returned errors.
 
 For local development, run `cmake -S . -B build`, `cmake --build build`, and
 `ctest --test-dir build --output-on-failure`.
+
+## CLI viewer
+
+Build the project as above, then list all files in the application RomFS:
+
+```sh
+./build/viewer-cli/3dsrom-viewer "path/to/game.3ds"
+```
+
+The viewer prints one UTF-8 path per file, starting with `/`, including files
+in subdirectories. It reports errors on stderr and exits nonzero if the image
+cannot be opened or fully listed. Only unencrypted cartridge images are
+supported. The viewer is built only when this project is the top-level CMake
+project, not when it is included through FetchContent.
