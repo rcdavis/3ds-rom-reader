@@ -73,6 +73,44 @@ static void patch_byte(const char *path, long offset, unsigned char value)
     CHECK(fclose(f) == 0);
 }
 
+static void texture_entry(unsigned char *p, uint32_t parent, uint32_t next,
+                          const char *name)
+{
+    size_t i, length = strlen(name);
+    put32(p, parent);
+    put32(p + 4, next);
+    put32(p + 28, (uint32_t)length * 2);
+    for (i = 0; i < length; ++i) p[32 + i * 2] = (unsigned char)name[i];
+}
+
+static void texture_fixture(const char *path)
+{
+    unsigned char table[0x100] = {0};
+    unsigned char value[4];
+    FILE *f;
+    fixture(path, 0, 0, 0);
+    texture_entry(table, 0, 52, "ROOT.BCTEX");
+    texture_entry(table + 52, 0, UINT32_MAX, "fake.bctex.bak");
+    texture_entry(table + 112, 24, 168, "nested.bctex");
+    texture_entry(table + 168, 24, UINT32_MAX, "readme.txt");
+    f = fopen(path, "r+b");
+    CHECK(f != NULL);
+    put32(value, sizeof(table));
+    CHECK(fseek(f, 0x1400 + 0x20, SEEK_SET) == 0);
+    CHECK(fwrite(value, 1, 4, f) == 4);
+    put32(value, 0x180);
+    CHECK(fwrite(value, 1, 4, f) == 4);
+    put32(value, 0);
+    CHECK(fseek(f, 0x1400 + 0x40 + 12, SEEK_SET) == 0);
+    CHECK(fwrite(value, 1, 4, f) == 4);
+    put32(value, 112);
+    CHECK(fseek(f, 0x1400 + 0x40 + 36, SEEK_SET) == 0);
+    CHECK(fwrite(value, 1, 4, f) == 4);
+    CHECK(fseek(f, 0x1400 + 0x80, SEEK_SET) == 0);
+    CHECK(fwrite(table, 1, sizeof(table), f) == sizeof(table));
+    CHECK(fclose(f) == 0);
+}
+
 struct state { rom3ds_entry file; rom3ds_directory dir; int count; };
 static int collect(const rom3ds_entry *entry, void *user)
 {
@@ -127,6 +165,9 @@ int main(int argc, char **argv)
         n = snprintf(path_buffer, sizeof(path_buffer), "%s/cli-cycle.3ds", argv[2]);
         CHECK(n > 0 && (size_t)n < sizeof(path_buffer));
         fixture(path_buffer, 0, 0, 1);
+        n = snprintf(path_buffer, sizeof(path_buffer), "%s/cli-textures.3ds", argv[2]);
+        CHECK(n > 0 && (size_t)n < sizeof(path_buffer));
+        texture_fixture(path_buffer);
         return 0;
     }
     if (argc == 2) {
