@@ -1,37 +1,97 @@
-execute_process(COMMAND "${FIXTURE_GENERATOR}" --make-cli-fixtures "${TEST_DIR}"
+set(work_dir "${TEST_DIR}/viewer-cli-test")
+file(MAKE_DIRECTORY "${work_dir}")
+
+function(check_log error)
+    file(READ "${work_dir}/3dsrom-viewer-error.log" log)
+    if(NOT log STREQUAL error)
+        message(FATAL_ERROR "Log differs from stderr: log=${log}, stderr=${error}")
+    endif()
+endfunction()
+
+execute_process(COMMAND "${FIXTURE_GENERATOR}" --make-cli-fixtures "${work_dir}"
     RESULT_VARIABLE status ERROR_VARIABLE error)
 if(NOT status STREQUAL "0")
     message(FATAL_ERROR "Fixture generation failed: ${error}")
 endif()
 
-execute_process(COMMAND "${VIEWER}" "${TEST_DIR}/cli-valid.3ds"
+execute_process(COMMAND "${VIEWER}" "${work_dir}/cli-valid.3ds"
+    WORKING_DIRECTORY "${work_dir}"
     RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
 if(NOT status STREQUAL "0" OR NOT output STREQUAL "/sub/xé😀\n" OR NOT error STREQUAL "")
     message(FATAL_ERROR "Unexpected listing: status=${status}, output=${output}, error=${error}")
 endif()
+check_log("${error}")
 
 foreach(case IN ITEMS encrypted corrupt cycle)
-    execute_process(COMMAND "${VIEWER}" "${TEST_DIR}/cli-${case}.3ds"
+    execute_process(COMMAND "${VIEWER}" "${work_dir}/cli-${case}.3ds"
+        WORKING_DIRECTORY "${work_dir}"
         RESULT_VARIABLE status ERROR_VARIABLE error OUTPUT_QUIET)
     if(status STREQUAL "0" OR error STREQUAL "")
         message(FATAL_ERROR "${case} image did not report an error")
     endif()
+    check_log("${error}")
 endforeach()
 
 execute_process(COMMAND "${VIEWER}"
+    WORKING_DIRECTORY "${work_dir}"
     RESULT_VARIABLE status ERROR_VARIABLE error)
 if(status STREQUAL "0" OR NOT error MATCHES "Usage:")
     message(FATAL_ERROR "Missing argument did not report usage")
 endif()
+check_log("${error}")
 execute_process(COMMAND "${VIEWER}" --help
-    RESULT_VARIABLE status OUTPUT_VARIABLE output)
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
 if(NOT status STREQUAL "0" OR NOT output MATCHES "Usage:")
     message(FATAL_ERROR "--help did not report usage")
 endif()
-execute_process(COMMAND "${VIEWER}" "${TEST_DIR}/does-not-exist.3ds"
+check_log("${error}")
+execute_process(COMMAND "${VIEWER}" "${work_dir}/does-not-exist.3ds"
+    WORKING_DIRECTORY "${work_dir}"
     RESULT_VARIABLE status ERROR_VARIABLE error)
 if(status STREQUAL "0" OR NOT error MATCHES "I/O error")
     message(FATAL_ERROR "Missing image did not report an I/O error")
 endif()
-file(REMOVE "${TEST_DIR}/cli-valid.3ds" "${TEST_DIR}/cli-encrypted.3ds"
-    "${TEST_DIR}/cli-corrupt.3ds" "${TEST_DIR}/cli-cycle.3ds")
+check_log("${error}")
+
+set(same_dir "${work_dir}/same-file")
+file(MAKE_DIRECTORY "${same_dir}")
+configure_file("${work_dir}/cli-valid.3ds" "${same_dir}/3dsrom-viewer-error.log" COPYONLY)
+file(SHA256 "${same_dir}/3dsrom-viewer-error.log" original_hash)
+execute_process(COMMAND "${VIEWER}" "${same_dir}/3dsrom-viewer-error.log"
+    WORKING_DIRECTORY "${same_dir}"
+    RESULT_VARIABLE status ERROR_VARIABLE error)
+file(SHA256 "${same_dir}/3dsrom-viewer-error.log" current_hash)
+if(status STREQUAL "0" OR NOT error MATCHES "it is the input image"
+   OR NOT original_hash STREQUAL current_hash)
+    message(FATAL_ERROR "Input image was not protected from log overwrite: ${error}")
+endif()
+file(REMOVE "${same_dir}/3dsrom-viewer-error.log")
+
+set(blocked_dir "${work_dir}/blocked")
+file(MAKE_DIRECTORY "${blocked_dir}/3dsrom-viewer-error.log")
+execute_process(COMMAND "${VIEWER}" --help
+    WORKING_DIRECTORY "${blocked_dir}"
+    RESULT_VARIABLE status ERROR_VARIABLE error)
+if(status STREQUAL "0" OR NOT error MATCHES "Cannot open 3dsrom-viewer-error.log")
+    message(FATAL_ERROR "Log open failure was not reported: ${error}")
+endif()
+
+if(UNIX AND EXISTS "/dev/full")
+    set(full_dir "${work_dir}/full")
+    file(MAKE_DIRECTORY "${full_dir}")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E create_symlink /dev/full
+        "${full_dir}/3dsrom-viewer-error.log" RESULT_VARIABLE status)
+    if(NOT status STREQUAL "0")
+        message(FATAL_ERROR "Could not create /dev/full test link")
+    endif()
+    execute_process(COMMAND "${VIEWER}" "${work_dir}/does-not-exist.3ds"
+        WORKING_DIRECTORY "${full_dir}" RESULT_VARIABLE status ERROR_VARIABLE error)
+    if(status STREQUAL "0" OR NOT error MATCHES "Cannot write to 3dsrom-viewer-error.log")
+        message(FATAL_ERROR "Log write failure was not reported: ${error}")
+    endif()
+    file(REMOVE "${full_dir}/3dsrom-viewer-error.log")
+endif()
+file(REMOVE "${work_dir}/cli-valid.3ds" "${work_dir}/cli-encrypted.3ds"
+    "${work_dir}/cli-corrupt.3ds" "${work_dir}/cli-cycle.3ds"
+    "${work_dir}/3dsrom-viewer-error.log")
