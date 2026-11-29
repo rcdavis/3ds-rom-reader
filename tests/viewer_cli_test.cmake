@@ -22,6 +22,28 @@ if(NOT status STREQUAL "0" OR NOT output STREQUAL "/sub/xé😀\n" OR NOT error 
 endif()
 check_log("${error}")
 
+execute_process(COMMAND "${VIEWER}" --textures "${work_dir}/cli-textures.3ds"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT status STREQUAL "0" OR NOT output STREQUAL "/ROOT.BCTEX\n/sub/nested.bctex\n"
+   OR NOT error STREQUAL "")
+    message(FATAL_ERROR "Unexpected texture listing: status=${status}, output=${output}, error=${error}")
+endif()
+check_log("${error}")
+execute_process(COMMAND "${VIEWER}" --textures "${work_dir}/cli-valid.3ds"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT status STREQUAL "0" OR NOT output STREQUAL "" OR NOT error STREQUAL "")
+    message(FATAL_ERROR "Unexpected non-texture listing: status=${status}, output=${output}, error=${error}")
+endif()
+execute_process(COMMAND "${VIEWER}" "${work_dir}/cli-textures.3ds"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT status STREQUAL "0" OR NOT output MATCHES "/fake.bctex.bak" OR
+   NOT output MATCHES "/sub/readme.txt")
+    message(FATAL_ERROR "Default listing no longer includes non-textures: ${output}, ${error}")
+endif()
+
 foreach(case IN ITEMS encrypted corrupt cycle)
     execute_process(COMMAND "${VIEWER}" "${work_dir}/cli-${case}.3ds"
         WORKING_DIRECTORY "${work_dir}"
@@ -31,12 +53,26 @@ foreach(case IN ITEMS encrypted corrupt cycle)
     endif()
     check_log("${error}")
 endforeach()
+execute_process(COMMAND "${VIEWER}" --textures "${work_dir}/cli-corrupt.3ds"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status ERROR_VARIABLE error OUTPUT_QUIET)
+if(status STREQUAL "0" OR error STREQUAL "")
+    message(FATAL_ERROR "Texture listing did not report corrupt input")
+endif()
+check_log("${error}")
 
 execute_process(COMMAND "${VIEWER}"
     WORKING_DIRECTORY "${work_dir}"
     RESULT_VARIABLE status ERROR_VARIABLE error)
 if(status STREQUAL "0" OR NOT error MATCHES "Usage:")
     message(FATAL_ERROR "Missing argument did not report usage")
+endif()
+check_log("${error}")
+execute_process(COMMAND "${VIEWER}" --textures
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status ERROR_VARIABLE error)
+if(status STREQUAL "0" OR NOT error MATCHES "Usage:")
+    message(FATAL_ERROR "Missing texture argument did not report usage")
 endif()
 check_log("${error}")
 execute_process(COMMAND "${VIEWER}" --help
@@ -66,6 +102,14 @@ if(status STREQUAL "0" OR NOT error MATCHES "it is the input image"
    OR NOT original_hash STREQUAL current_hash)
     message(FATAL_ERROR "Input image was not protected from log overwrite: ${error}")
 endif()
+execute_process(COMMAND "${VIEWER}" --textures "${same_dir}/3dsrom-viewer-error.log"
+    WORKING_DIRECTORY "${same_dir}"
+    RESULT_VARIABLE status ERROR_VARIABLE error)
+file(SHA256 "${same_dir}/3dsrom-viewer-error.log" current_hash)
+if(status STREQUAL "0" OR NOT error MATCHES "it is the input image"
+   OR NOT original_hash STREQUAL current_hash)
+    message(FATAL_ERROR "Texture listing did not protect the input image: ${error}")
+endif()
 file(REMOVE "${same_dir}/3dsrom-viewer-error.log")
 
 set(blocked_dir "${work_dir}/blocked")
@@ -94,4 +138,5 @@ if(UNIX AND EXISTS "/dev/full")
 endif()
 file(REMOVE "${work_dir}/cli-valid.3ds" "${work_dir}/cli-encrypted.3ds"
     "${work_dir}/cli-corrupt.3ds" "${work_dir}/cli-cycle.3ds"
+    "${work_dir}/cli-textures.3ds"
     "${work_dir}/3dsrom-viewer-error.log")

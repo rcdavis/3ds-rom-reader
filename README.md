@@ -69,6 +69,16 @@ Build the project as above, then list all files in the application RomFS:
 ./build/viewer-cli/3dsrom-viewer "path/to/game.3ds"
 ```
 
+To list standalone textures instead:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --textures "path/to/game.3ds"
+```
+
+Texture listing matches `.bctex` filenames case-insensitively. It does not
+validate their contents, recognize other texture formats, or inspect archives
+for embedded textures.
+
 The viewer prints one UTF-8 path per file, starting with `/`, including files
 in subdirectories. It reports errors on stderr and exits nonzero if the image
 cannot be opened or fully listed. Errors are also written to

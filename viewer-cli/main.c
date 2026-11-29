@@ -79,7 +79,21 @@ struct listing {
     size_t capacity;
     const char *path;
     rom3ds_result error;
+    int textures_only;
 };
+
+static int is_texture(const char *name)
+{
+    const char *extension = strrchr(name, '.');
+    const char *expected = ".bctex";
+    if (!extension) return 0;
+    while (*extension && *expected) {
+        unsigned char c = (unsigned char)*extension++;
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + ('a' - 'A'));
+        if (c != (unsigned char)*expected++) return 0;
+    }
+    return *extension == '\0' && *expected == '\0';
+}
 
 static int add_directory(struct listing *listing, rom3ds_directory id, char *path)
 {
@@ -136,7 +150,8 @@ static int list_entry(const rom3ds_entry *entry, void *user)
             return 1;
         }
     } else {
-        if (puts(path) == EOF) listing->error = ROM3DS_IO_ERROR;
+        if ((!listing->textures_only || is_texture(entry->name)) && puts(path) == EOF)
+            listing->error = ROM3DS_IO_ERROR;
         free(path);
     }
     return listing->error != ROM3DS_OK;
@@ -148,11 +163,19 @@ int main(int argc, char **argv)
     rom3ds_result result;
     struct listing listing = {0};
     FILE *log;
+    const char *rom_path = NULL;
     size_t i;
     int status = 0;
 
-    if (argc == 2 && strcmp(argv[1], "--help") != 0) {
-        int same = log_is_input(argv[1]);
+    if (argc == 2 && strcmp(argv[1], "--help") != 0 &&
+        strcmp(argv[1], "--textures") != 0) {
+        rom_path = argv[1];
+    } else if (argc == 3 && strcmp(argv[1], "--textures") == 0) {
+        listing.textures_only = 1;
+        rom_path = argv[2];
+    }
+    if (rom_path) {
+        int same = log_is_input(rom_path);
         if (same != 0) {
             fprintf(stderr, same > 0
                     ? "Cannot overwrite %s: it is the input image\n"
@@ -166,17 +189,17 @@ int main(int argc, char **argv)
         return 1;
     }
     if (argc == 2 && strcmp(argv[1], "--help") == 0) {
-        printf("Usage: %s <unencrypted.3ds>\n", argv[0]);
+        printf("Usage: %s [--textures] <unencrypted.3ds>\n", argv[0]);
         goto done;
     }
-    if (argc != 2) {
-        report_error(log, "Usage: %s <unencrypted.3ds>\n", argv[0]);
+    if (!rom_path) {
+        report_error(log, "Usage: %s [--textures] <unencrypted.3ds>\n", argv[0]);
         status = 1;
         goto done;
     }
-    result = rom3ds_open(argv[1], &rom);
+    result = rom3ds_open(rom_path, &rom);
     if (result != ROM3DS_OK) {
-        report_error(log, "%s: %s\n", argv[1], rom3ds_error_string(result));
+        report_error(log, "%s: %s\n", rom_path, rom3ds_error_string(result));
         status = 1;
         goto done;
     }
@@ -193,7 +216,7 @@ int main(int argc, char **argv)
     }
     if (result == ROM3DS_OK && fflush(stdout) == EOF) result = ROM3DS_IO_ERROR;
     if (result != ROM3DS_OK) {
-        report_error(log, "%s: %s\n", argv[1], rom3ds_error_string(result));
+        report_error(log, "%s: %s\n", rom_path, rom3ds_error_string(result));
         status = 1;
     }
     for (i = 0; i < listing.count; ++i) free(listing.directories[i].path);
