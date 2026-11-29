@@ -71,6 +71,10 @@ Build the project as above, then list all files in the application RomFS:
 
 The viewer prints one UTF-8 path per file, starting with `/`, including files
 in subdirectories. It reports errors on stderr and exits nonzero if the image
-cannot be opened or fully listed. Only unencrypted cartridge images are
+cannot be opened or fully listed. Errors are also written to
+`3dsrom-viewer-error.log` in the current working directory. The file is
+created or overwritten on every run, including successful runs; failure to
+open or write it is reported on stderr. The viewer refuses to overwrite the
+input image if it is also the log file. Only unencrypted cartridge images are
 supported. The viewer is built only when this project is the top-level CMake
 project, not when it is included through FetchContent.
