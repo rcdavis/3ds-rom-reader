@@ -200,6 +200,28 @@ if (smdh_parse(buffer, size, &info) == ROM3DS_OK) {
 Titles of all 16 language slots are converted to UTF-8. `small_icon` (24x24) and
 `large_icon` (48x48) are raw tiled RGB565; `smdh_icon_rgba` decodes them.
 
+## CMDL mesh data
+
+`3dscmdl.h` reads the geometry of a model inside a CGFX container (the same
+buffer `bcres_parse` takes). `cmdl_open` validates every offset, vertex buffer
+and index up front, so the getters cannot fail for in-range indexes:
+
+```c
+cmdl_model model;
+if (cmdl_open(buffer, size, 0, &model) == ROM3DS_OK) {
+    cmdl_shape shape;
+    cmdl_get_shape(&model, 0, &shape);          /* vertex_count, position_offset */
+    cmdl_vertex_buffer vb;
+    cmdl_get_vertex_buffer(&model, 0, 0, &vb);  /* attributes: usage, format, offset */
+    float position[4];
+    cmdl_read_attribute(&vb, &vb.attributes[0], 0, position);
+}
+```
+
+Meshes, shapes, submeshes, index buffers (triangle lists) and interleaved or
+fixed vertex attributes are supported. Skeletons, material contents and
+animations are not parsed.
+
 ## CLI viewer
 
 Build the project as above, then list all files in the application RomFS:
@@ -268,6 +290,14 @@ files inside archives), one `label#index` line each:
 
 ```sh
 ./build/viewer-cli/3dsrom-viewer --cgfx-textures "path/to/game.3ds"
+```
+
+To list the geometry of every model (meshes, shapes, vertices, triangles), or
+the full detail of the models whose label contains a path:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --mesh-info "path/to/game.3ds"
+./build/viewer-cli/3dsrom-viewer --mesh-info "path/to/game.3ds" "/us/0.arc!resident/02.bcres"
 ```
 
 To list the 3D models, the viewer searches every `.bcres` file, and every

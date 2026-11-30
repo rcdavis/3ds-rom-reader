@@ -2,6 +2,7 @@
 #include "3dsbcres.h"
 #include "3dsbcstm.h"
 #include "3dscfnt.h"
+#include "3dscmdl.h"
 #include "3dscsar.h"
 #include "3dssmdh.h"
 #include "3dsmsbt.h"
@@ -22,7 +23,7 @@
 #endif
 
 #define ERROR_LOG "3dsrom-viewer-error.log"
-#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --messages | --sound-archives | --fonts | --icons | --cgfx-textures | --bcres-info [archive-path]] <unencrypted.3ds>\n"
+#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --messages | --sound-archives | --fonts | --icons | --cgfx-textures | --mesh-info | --bcres-info [archive-path]] <unencrypted.3ds>\n"
 #define MAX_TEXTURE_SIZE (UINT64_C(256) << 20)
 #define MAX_CONTAINER_SIZE (UINT64_C(256) << 20)
 #define MAX_ARCHIVE_DEPTH 8
@@ -102,6 +103,7 @@ struct listing {
     int fonts;
     int icons;
     int cgfx_textures;
+    int mesh_info;
     const char *filter;
     int matched;
     rom3ds *rom;
@@ -269,6 +271,123 @@ static rom3ds_result describe_bcres(struct listing *listing, const char *label,
             result = bcres_list(buffer, size, print.type, print_object, &print);
     }
     return result;
+}
+
+static const char *usage_name(uint32_t usage)
+{
+    static const char *const names[] = {
+        "position", "normal", "tangent", "color", "texcoord0", "texcoord1",
+        "texcoord2", "bone-index", "bone-weight"
+    };
+    return usage < sizeof names / sizeof *names ? names[usage] : "user";
+}
+
+static const char *format_name(cmdl_format format)
+{
+    static const char *const names[] = {"byte", "ubyte", "short", "ushort", "float"};
+    return names[format];
+}
+
+static const char *skinning_name(cmdl_skinning skinning)
+{
+    static const char *const names[] = {"none", "rigid", "smooth"};
+    return names[skinning];
+}
+
+/* Prints every mesh, shape, vertex buffer and submesh of an opened model. */
+static void print_model_details(const cmdl_model *model)
+{
+    uint32_t i, j, k;
+    cmdl_mesh mesh;
+    cmdl_shape shape;
+    cmdl_vertex_buffer vb;
+    cmdl_submesh submesh;
+
+    for (i = 0; i < model->mesh_count; ++i) {
+        if (cmdl_get_mesh(model, i, &mesh) != ROM3DS_OK) continue;
+        printf("  mesh ");
+        print_name(mesh.name);
+        printf(" shape=%u material=", mesh.shape_index);
+        print_name(mesh.material_name);
+        printf(" visible=%d priority=%u\n", mesh.visible, mesh.render_priority);
+    }
+    for (i = 0; i < model->shape_count; ++i) {
+        if (cmdl_get_shape(model, i, &shape) != ROM3DS_OK) continue;
+        printf("  shape %u offset=(%g, %g, %g) vertices=%u\n", i,
+               shape.position_offset[0], shape.position_offset[1],
+               shape.position_offset[2], shape.vertex_count);
+        for (j = 0; j < shape.vertex_buffer_count; ++j) {
+            if (cmdl_get_vertex_buffer(model, i, j, &vb) != ROM3DS_OK) continue;
+            if (vb.fixed)
+                printf("    fixed %s", usage_name(vb.attributes[0].usage));
+            else
+                printf("    vertex-buffer stride=%u", vb.stride);
+            for (k = 0; k < vb.attribute_count; ++k)
+                if (!vb.fixed)
+                    printf(" %s:%s*%u@%u", usage_name(vb.attributes[k].usage),
+                           format_name(vb.attributes[k].format),
+                           vb.attributes[k].elements, vb.attributes[k].offset);
+            for (k = 0; vb.fixed && k < vb.attributes[0].elements; ++k)
+                printf(" %g", vb.fixed_value[k]);
+            putchar('\n');
+        }
+        for (j = 0; j < shape.submesh_count; ++j) {
+            uint32_t indices = 0;
+            if (cmdl_get_submesh(model, i, j, &submesh) != ROM3DS_OK) continue;
+            for (k = 0; k < submesh.index_buffer_count; ++k) {
+                cmdl_index_buffer ib;
+                if (cmdl_get_index_buffer(model, i, j, k, &ib) == ROM3DS_OK)
+                    indices += ib.count;
+            }
+            printf("    submesh %u skinning=%s bones=%u triangles=%u\n", j,
+                   skinning_name(submesh.skinning), submesh.bone_count, indices / 3);
+        }
+    }
+}
+
+/*
+ * Without a requested path, prints a one-line summary of every model of a
+ * bcres. With one, prints the geometry of its models too.
+ */
+static rom3ds_result describe_meshes(struct listing *listing, const char *label,
+                                     const unsigned char *buffer, size_t size)
+{
+    bcres_info info;
+    rom3ds_result result = bcres_parse(buffer, size, &info);
+    uint32_t i, s, j, k;
+
+    if (result != ROM3DS_OK || (listing->filter && !inside(label, listing->filter)))
+        return result;
+    listing->matched = 1;
+    for (i = 0; i < info.counts[BCRES_MODELS] && listing->error == ROM3DS_OK; ++i) {
+        cmdl_model model;
+        cmdl_shape shape;
+        cmdl_submesh submesh;
+        uint64_t vertices = 0, triangles = 0;
+
+        result = cmdl_open(buffer, size, i, &model);
+        if (result != ROM3DS_OK) return result;
+        for (s = 0; s < model.shape_count; ++s) {
+            if (cmdl_get_shape(&model, s, &shape) != ROM3DS_OK) continue;
+            vertices += shape.vertex_count;
+            for (j = 0; j < shape.submesh_count; ++j) {
+                if (cmdl_get_submesh(&model, s, j, &submesh) != ROM3DS_OK) continue;
+                for (k = 0; k < submesh.index_buffer_count; ++k) {
+                    cmdl_index_buffer ib;
+                    if (cmdl_get_index_buffer(&model, s, j, k, &ib) == ROM3DS_OK)
+                        triangles += ib.count / 3;
+                }
+            }
+        }
+        printf("%s#%u ", label, i);
+        print_name(model.name);
+        printf(" meshes=%u shapes=%u materials=%u vertices=%lu triangles=%lu\n",
+               model.mesh_count, model.shape_count, model.material_count,
+               (unsigned long)vertices, (unsigned long)triangles);
+        if (listing->filter) print_model_details(&model);
+        if (ferror(stdout)) listing->error = ROM3DS_IO_ERROR;
+    }
+    return ROM3DS_OK;
 }
 
 /* Prints every texture embedded in a CGFX container (.bcres or .bin). */
@@ -471,6 +590,8 @@ static void scan_models(struct listing *listing, const char *label,
     }
     if (size >= 4 && memcmp(buffer, "darc", 4) == 0) {
         result = darc_list(buffer, size, scan_archive_entry, &scan);
+    } else if (listing->mesh_info) {
+        result = describe_meshes(listing, label, buffer, size);
     } else if (listing->cgfx_textures) {
         result = print_cgfx_textures(listing, label, buffer, size);
     } else if (listing->icons) {
@@ -639,6 +760,7 @@ int main(int argc, char **argv)
         strcmp(argv[1], "--fonts") != 0 &&
         strcmp(argv[1], "--icons") != 0 &&
         strcmp(argv[1], "--cgfx-textures") != 0 &&
+        strcmp(argv[1], "--mesh-info") != 0 &&
         strcmp(argv[1], "--bcres-info") != 0) {
         rom_path = argv[1];
     } else if (argc == 3 && strcmp(argv[1], "--textures") == 0) {
@@ -676,6 +798,11 @@ int main(int argc, char **argv)
     } else if (argc == 3 && strcmp(argv[1], "--models") == 0) {
         listing.models = 1;
         rom_path = argv[2];
+    } else if ((argc == 3 || argc == 4) && strcmp(argv[1], "--mesh-info") == 0) {
+        listing.models = 1;
+        listing.mesh_info = 1;
+        rom_path = argv[2];
+        if (argc == 4) listing.filter = argv[3];
     } else if ((argc == 3 || argc == 4) && strcmp(argv[1], "--bcres-info") == 0) {
         listing.models = 1;
         listing.bcres_info = 1;
