@@ -148,6 +148,23 @@ if (msbt_parse(buffer, size, &info) == ROM3DS_OK) {
 
 Control tags are written as `{group.type}` and their parameters are dropped.
 
+## CSAR sound archives
+
+`3dscsar.h` parses a `.snd` sound archive (`CSAR`) read into memory:
+
+```c
+csar_info info;
+if (csar_parse(buffer, size, &info) == ROM3DS_OK)
+    csar_list_files(&info, on_file, NULL);
+```
+
+`csar_info` reports how many sounds, banks, wave archives, sets, groups,
+players and files the archive declares. `csar_list_files` reports each file as
+either embedded (`data`/`size` point inside `buffer`; it is itself a sound
+format such as CWSD, CWAR, CSEQ or CBNK) or external (`path` names a file such
+as a streamed `.bcstm`). Sound names (the STRG block) are not read; none of the
+archives in the game carry one.
+
 ## CLI viewer
 
 Build the project as above, then list all files in the application RomFS:
@@ -188,6 +205,13 @@ and prints `file-label message-label<TAB>text`, with newlines shown as `\n`:
 ```sh
 ./build/viewer-cli/3dsrom-viewer --messages "path/to/game.3ds"
 # /us/0.arc!resident/03.bin Cps_001	Dash ch. shot
+```
+
+To summarize every `.snd` sound archive found inside the archives:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --sound-archives "path/to/game.3ds"
+# /us/0.arc!resident/00.snd sounds=204 banks=0 ... files=204 embedded=0 external=204
 ```
 
 To list the 3D models, the viewer searches every `.bcres` file, and every

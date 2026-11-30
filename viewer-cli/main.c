@@ -1,6 +1,7 @@
 #include "3dsarc.h"
 #include "3dsbcres.h"
 #include "3dsbcstm.h"
+#include "3dscsar.h"
 #include "3dsmsbt.h"
 #include "3dsbctex.h"
 #include "3dsrom.h"
@@ -19,7 +20,7 @@
 #endif
 
 #define ERROR_LOG "3dsrom-viewer-error.log"
-#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --messages | --bcres-info [archive-path]] <unencrypted.3ds>\n"
+#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --messages | --sound-archives | --bcres-info [archive-path]] <unencrypted.3ds>\n"
 #define MAX_TEXTURE_SIZE (UINT64_C(256) << 20)
 #define MAX_CONTAINER_SIZE (UINT64_C(256) << 20)
 #define MAX_ARCHIVE_DEPTH 8
@@ -95,6 +96,7 @@ struct listing {
     int models;
     int bcres_info;
     int messages;
+    int csar;
     const char *filter;
     int matched;
     rom3ds *rom;
@@ -311,6 +313,36 @@ static rom3ds_result print_messages(struct listing *listing, const char *label,
     return result == ROM3DS_OK ? msbt_labels(&info, print_message, &print) : result;
 }
 
+struct csar_count {
+    unsigned embedded, external;
+};
+
+static int count_csar_file(const csar_file *file, void *user)
+{
+    struct csar_count *count = user;
+    if (file->path) ++count->external;
+    else if (file->data) ++count->embedded;
+    return 0;
+}
+
+static rom3ds_result print_csar(struct listing *listing, const char *label,
+                                const unsigned char *buffer, size_t size)
+{
+    csar_info info;
+    struct csar_count count = {0, 0};
+    rom3ds_result result = csar_parse(buffer, size, &info);
+
+    if (result == ROM3DS_OK) result = csar_list_files(&info, count_csar_file, &count);
+    if (result != ROM3DS_OK) return result;
+    printf("%s sounds=%u banks=%u wave-archives=%u sets=%u groups=%u players=%u "
+           "files=%u embedded=%u external=%u\n", label, info.sound_count,
+           info.bank_count, info.wave_archive_count, info.set_count,
+           info.group_count, info.player_count, info.file_count, count.embedded,
+           count.external);
+    if (ferror(stdout)) listing->error = ROM3DS_IO_ERROR;
+    return ROM3DS_OK;
+}
+
 struct model_scan {
     struct listing *listing;
     const char *label;
@@ -338,7 +370,8 @@ static int scan_archive_entry(const darc_entry *entry, void *user)
     char *label;
 
     if (entry->is_directory || entry->size < 4 ||
-        (memcmp(data, scan->listing->messages ? "MsgS" : "CGFX", 4) != 0 &&
+        (memcmp(data, scan->listing->messages ? "MsgS" :
+                      scan->listing->csar ? "CSAR" : "CGFX", 4) != 0 &&
          memcmp(data, "darc", 4) != 0))
         return 0;
     length = strlen(scan->label);
@@ -379,6 +412,9 @@ static void scan_models(struct listing *listing, const char *label,
     }
     if (size >= 4 && memcmp(buffer, "darc", 4) == 0) {
         result = darc_list(buffer, size, scan_archive_entry, &scan);
+    } else if (listing->csar) {
+        result = size >= 4 && memcmp(buffer, "CSAR", 4) == 0
+            ? print_csar(listing, label, buffer, size) : ROM3DS_OK;
     } else if (listing->messages) {
         result = size >= 4 && memcmp(buffer, "MsgS", 4) == 0
             ? print_messages(listing, label, buffer, size) : ROM3DS_OK;
@@ -532,6 +568,7 @@ int main(int argc, char **argv)
         strcmp(argv[1], "--sounds") != 0 &&
         strcmp(argv[1], "--sound-info") != 0 &&
         strcmp(argv[1], "--messages") != 0 &&
+        strcmp(argv[1], "--sound-archives") != 0 &&
         strcmp(argv[1], "--bcres-info") != 0) {
         rom_path = argv[1];
     } else if (argc == 3 && strcmp(argv[1], "--textures") == 0) {
@@ -549,6 +586,10 @@ int main(int argc, char **argv)
     } else if (argc == 3 && strcmp(argv[1], "--messages") == 0) {
         listing.models = 1;
         listing.messages = 1;
+        rom_path = argv[2];
+    } else if (argc == 3 && strcmp(argv[1], "--sound-archives") == 0) {
+        listing.models = 1;
+        listing.csar = 1;
         rom_path = argv[2];
     } else if (argc == 3 && strcmp(argv[1], "--models") == 0) {
         listing.models = 1;
