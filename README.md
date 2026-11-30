@@ -200,6 +200,118 @@ if (smdh_parse(buffer, size, &info) == ROM3DS_OK) {
 Titles of all 16 language slots are converted to UTF-8. `small_icon` (24x24) and
 `large_icon` (48x48) are raw tiled RGB565; `smdh_icon_rgba` decodes them.
 
+## CMDL mesh data
+
+`3dscmdl.h` reads the geometry of a model inside a CGFX container (the same
+buffer `bcres_parse` takes). `cmdl_open` validates every offset, vertex buffer
+and index up front, so the getters cannot fail for in-range indexes:
+
+```c
+cmdl_model model;
+if (cmdl_open(buffer, size, 0, &model) == ROM3DS_OK) {
+    cmdl_shape shape;
+    cmdl_get_shape(&model, 0, &shape);          /* vertex_count, position_offset */
+    cmdl_vertex_buffer vb;
+    cmdl_get_vertex_buffer(&model, 0, 0, &vb);  /* attributes: usage, format, offset */
+    float position[4];
+    cmdl_read_attribute(&vb, &vb.attributes[0], 0, position);
+
+    cmdl_bone bone;
+    cmdl_get_bone(&model, 0, &bone);            /* name, parent, TRS, matrices */
+}
+```
+
+Meshes, shapes, submeshes, index buffers (triangle lists), interleaved or
+fixed vertex attributes and skeletons (`model.bone_count` bones, bone 0 being
+the root and every parent coming before its children) are supported. A
+submesh's bone table maps the bone indices in vertex data to skeleton bones.
+Bone matrices are returned as stored (3x4, row-major). The stored world
+matrices of this ROM are usually not the composition of parent and local
+matrices (see "Posing" below for that). Material contents are not parsed.
+
+## CANM animations
+
+`3dscanm.h` reads the animations (skeletal, material, visibility, camera,
+light and fog) of a CGFX container. `canm_open` validates every element up
+front, so the getters cannot fail for in-range indexes:
+
+```c
+canm_animation anim;
+if (canm_open(buffer, size, BCRES_SKELETAL_ANIMATIONS, 0, &anim) == ROM3DS_OK) {
+    canm_element element;
+    canm_get_element(&anim, 0, &element);       /* name (a bone), primitive */
+    canm_curve curve;
+    canm_get_curve(&anim, 0, CANM_TRANSLATION_Z, &curve);
+    canm_key key;
+    if (curve.kind == CANM_CURVE_KEYED)
+        canm_get_key(&curve, 0, &key);          /* frame, value, slopes */
+}
+```
+
+Each component of a float, vector, RGBA or transform element is absent,
+constant or a keyed curve (all eight key encodings are decoded; value and
+frame scaling is applied, Hermite slopes are returned as stored). Boolean
+tracks (`canm_get_boolean`) and baked quaternion transforms
+(`canm_get_quat_transform`) are supported too. The contents of integer,
+texture and matrix-transform elements are not decoded.
+
+`canm_eval_curve`, `canm_eval_boolean` and `canm_eval_track` sample a curve,
+boolean track or baked quaternion track at any frame, applying the pre/post
+repeat modes (none, repeat, mirrored, relative). Hermite keys are interpolated
+with their stored slopes (value per frame, which fit the ROM data without
+further scaling); step/linear keys step unless the curve's linear flag is set.
+Absent curves report that so callers can use the bind pose.
+
+## Posing
+
+`3dspose.h` combines a skeleton and a skeletal animation:
+
+```c
+float (*world)[12] = malloc(model.bone_count * sizeof *world);
+float (*skin)[12] = malloc(model.bone_count * sizeof *skin);
+pose_evaluate(&model, &anim, frame, world, skin);   /* anim may be NULL: bind pose */
+```
+
+Each bone starts from its bind scale, Euler rotation (radians, Rz * Ry * Rx)
+and translation; the components its same-named animation element animates are
+replaced by the evaluated curves (or baked quaternion tracks). `world` holds
+row-major 3x4 matrices, each the parent's world matrix times the local one;
+`skin` is `world` times the bone's inverse bind matrix. On the reference ROM
+this composition reproduces the stored inverse bind matrices for 99.8% of
+bones (the rest have zero scale). The model's declared scaling rule is
+ignored, since it does not match the data. The frame is first mapped onto the
+animation's range with `pose_wrap_frame` (clamped if the animation plays once,
+wrapped if it loops), so a running time can be passed directly.
+
+Matching bones to elements by name costs bone count times element count per
+call. For playback, resolve it once and reuse it:
+
+```c
+int32_t *bindings = malloc(model.bone_count * sizeof *bindings);
+pose_bind(&model, &anim, bindings);                 /* element index or -1 per bone */
+pose_evaluate_bound(&model, &anim, bindings, frame, world, skin);
+```
+
+### Skinning
+
+`pose_skin_shape` turns the `skin` matrices into posed vertices:
+
+```c
+float (*positions)[3] = malloc(shape.vertex_count * sizeof *positions);
+float (*normals)[3] = malloc(shape.vertex_count * sizeof *normals);   /* optional */
+pose_skin_shape(&model, shape_index, submesh_index, skin, positions, normals, NULL);
+```
+
+Positions include the shape's position offset. Rigid submeshes use the first
+bone index at full weight, smooth ones the weighted sum of up to four bones
+(weights are used as stored, not renormalized); normals are rotated by the
+linear part of the same matrices and renormalized. A shape's submeshes share
+its vertices but have their own bone tables, so only the vertices a submesh's
+indices refer to are meaningful; the optional `valid` array marks the ones that
+could be skinned. `pose_skin_vertex` does a single vertex. On the reference
+ROM every referenced vertex can be skinned, and in the bind pose 99.996% of
+them land on their unskinned position.
+
 ## CLI viewer
 
 Build the project as above, then list all files in the application RomFS:
@@ -269,6 +381,49 @@ files inside archives), one `label#index` line each:
 ```sh
 ./build/viewer-cli/3dsrom-viewer --cgfx-textures "path/to/game.3ds"
 ```
+
+To list the geometry of every model (meshes, shapes, bones, vertices,
+triangles), or the full detail, including every bone, of the models whose label
+contains a path:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --mesh-info "path/to/game.3ds"
+./build/viewer-cli/3dsrom-viewer --mesh-info "path/to/game.3ds" "/us/0.arc!resident/02.bcres"
+```
+
+To list the animations of every container, or the elements and curves
+(`-` absent, a number constant, `keys=n` keyed) of those whose label contains a
+path:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --anim-info "path/to/game.3ds"
+./build/viewer-cli/3dsrom-viewer --anim-info "path/to/game.3ds" "/us/0.arc!resident/01.bcres"
+```
+
+To list the models with a skeleton (bone count, skeletal animations in the
+same container, and how many of those animate one of the bones), or the
+bind-pose world position of every bone of those whose label contains a path:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --pose-info "path/to/game.3ds"
+./build/viewer-cli/3dsrom-viewer --pose-info "path/to/game.3ds" "/us/0.arc!resident/02.bcres"
+```
+
+To export the visible meshes of a container to a binary glTF (`.glb`) file
+(positions, normals and triangles) with the skeleton and skinning, and
+optionally one of the skeletal animations in the same container:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --export-gltf "path/to/game.3ds" "/us/demo/006.zrc!demo/mdl.arc/mdl/22.bcres" model.glb
+./build/viewer-cli/3dsrom-viewer --export-gltf "path/to/game.3ds" "/us/demo/006.zrc!demo/mdl.arc/mdl/22.bcres" animated.glb c02_020_magnh
+```
+
+Each submesh becomes one glTF mesh and node. Models with a skeleton get bone
+nodes, a skin (joints, inverse bind matrices, `JOINTS_0`/`WEIGHTS_0`) and, if an
+animation is named, translation, rotation and scale channels sampled at every
+frame at an assumed 30 frames per second.
+Model transforms, materials and texture coordinates are not written. An
+existing output file is overwritten (but never the ROM or the error log).
 
 To list the 3D models, the viewer searches every `.bcres` file, and every
 `.arc` and `.zrc` archive (including archives nested inside archives), for
