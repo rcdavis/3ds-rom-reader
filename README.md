@@ -81,6 +81,19 @@ still compressed. Only the first texture of a file is described
 (`texture_count` reports how many it declares). Malformed or truncated input
 returns `ROM3DS_INVALID_FORMAT`.
 
+## Archives and models
+
+`3dsarc.h` reads the archives that hold most 3D data. `darc_list` lists the
+entries of a `.arc` (DARC) archive in memory, giving each path (UTF-8, relative
+to the archive root) and the offset and size of each file within the buffer.
+`lz11_decompress` unpacks a `.zrc` (LZ11) file into a `malloc`ed buffer, which
+is usually a DARC archive.
+
+`3dsbcres.h` lists the models of a `.bcres` file (a little-endian CGFX
+container, also found with other extensions) with `bcres_list_models`. Only the
+model names are read; model geometry is not parsed. All functions return
+`ROM3DS_INVALID_FORMAT` for malformed or truncated input.
+
 For local development, run `cmake -S . -B build`, `cmake --build build`, and
 `ctest --test-dir build --output-on-failure`.
 
@@ -108,6 +121,21 @@ and internal name:
 
 A texture that cannot be parsed is reported on stderr (and the log) without
 stopping the rest of the listing, and the viewer then exits nonzero.
+
+To list the 3D models, the viewer searches every `.bcres` file, and every
+`.arc` and `.zrc` archive (including archives nested inside archives), for
+models:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --models "path/to/game.3ds"
+# /us/player/m501.zrc!character/fmdl.arc/fmdl/00.bcres name=WpnPillar01
+```
+
+Each line is the file in the image, then `!` and the path inside the archive
+for embedded models, then the model name. Only entries that start with the
+`CGFX` or `darc` signature are inspected inside archives. A file that cannot be
+parsed is reported like a bad texture. Archives are decompressed in memory and
+limited to 256 MiB.
 
 Texture listing matches `.bctex` filenames case-insensitively. It does not
 validate their contents, recognize other texture formats, or inspect archives

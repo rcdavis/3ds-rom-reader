@@ -1,3 +1,5 @@
+#include "3dsarc.h"
+#include "3dsbcres.h"
 #include "3dsbctex.h"
 #include "3dsrom.h"
 
@@ -15,8 +17,10 @@
 #endif
 
 #define ERROR_LOG "3dsrom-viewer-error.log"
-#define USAGE "Usage: %s [--textures | --texture-info] <unencrypted.3ds>\n"
+#define USAGE "Usage: %s [--textures | --texture-info | --models] <unencrypted.3ds>\n"
 #define MAX_TEXTURE_SIZE (UINT64_C(256) << 20)
+#define MAX_CONTAINER_SIZE (UINT64_C(256) << 20)
+#define MAX_ARCHIVE_DEPTH 8
 
 static int log_is_input(const char *path)
 {
@@ -84,15 +88,15 @@ struct listing {
     rom3ds_result error;
     int textures_only;
     int texture_info;
+    int models;
     rom3ds *rom;
     FILE *log;
     unsigned long failures;
 };
 
-static int is_texture(const char *name)
+static int has_extension(const char *name, const char *expected)
 {
     const char *extension = strrchr(name, '.');
-    const char *expected = ".bctex";
     if (!extension) return 0;
     while (*extension && *expected) {
         unsigned char c = (unsigned char)*extension++;
@@ -100,6 +104,11 @@ static int is_texture(const char *name)
         if (c != (unsigned char)*expected++) return 0;
     }
     return *extension == '\0' && *expected == '\0';
+}
+
+static int is_texture(const char *name)
+{
+    return has_extension(name, ".bctex");
 }
 
 static void print_name(const char *name)
@@ -143,6 +152,120 @@ static int print_texture(struct listing *listing, const rom3ds_entry *entry,
            bctex_format_name(info.format), info.mip_levels);
     print_name(info.name);
     if (putchar('\n') == EOF) listing->error = ROM3DS_IO_ERROR;
+    free(buffer);
+    return listing->error != ROM3DS_OK;
+}
+
+struct model_scan {
+    struct listing *listing;
+    const char *label;
+    const unsigned char *base;
+    int depth;
+};
+
+static void scan_models(struct listing *listing, const char *label,
+                        const unsigned char *buffer, size_t size, int depth);
+
+static int print_model(const char *name, void *user)
+{
+    const struct model_scan *scan = user;
+    printf("%s name=", scan->label);
+    print_name(name);
+    if (putchar('\n') == EOF) scan->listing->error = ROM3DS_IO_ERROR;
+    return scan->listing->error != ROM3DS_OK;
+}
+
+static int scan_archive_entry(const darc_entry *entry, void *user)
+{
+    const struct model_scan *scan = user;
+    const unsigned char *data = scan->base + entry->offset;
+    size_t label_size, length;
+    char *label;
+
+    if (entry->is_directory || entry->size < 4 ||
+        (memcmp(data, "CGFX", 4) != 0 && memcmp(data, "darc", 4) != 0))
+        return 0;
+    length = strlen(scan->label);
+    label_size = strlen(entry->path);
+    if (label_size > SIZE_MAX - length - 2) {
+        scan->listing->error = ROM3DS_OUT_OF_MEMORY;
+        return 1;
+    }
+    label = malloc(length + label_size + 2);
+    if (!label) {
+        scan->listing->error = ROM3DS_OUT_OF_MEMORY;
+        return 1;
+    }
+    memcpy(label, scan->label, length);
+    label[length] = scan->depth == 0 ? '!' : '/';
+    memcpy(label + length + 1, entry->path, label_size + 1);
+    scan_models(scan->listing, label, data, (size_t)entry->size, scan->depth + 1);
+    free(label);
+    return scan->listing->error != ROM3DS_OK;
+}
+
+/* Lists models of a CGFX file, or of every CGFX inside a DARC archive. */
+static void scan_models(struct listing *listing, const char *label,
+                        const unsigned char *buffer, size_t size, int depth)
+{
+    struct model_scan scan;
+    rom3ds_result result;
+
+    scan.listing = listing;
+    scan.label = label;
+    scan.base = buffer;
+    scan.depth = depth;
+    if (depth > MAX_ARCHIVE_DEPTH) {
+        report_error(listing->log, "%s: archives are nested too deeply\n", label);
+        ++listing->failures;
+        return;
+    }
+    if (size >= 4 && memcmp(buffer, "darc", 4) == 0) {
+        result = darc_list(buffer, size, scan_archive_entry, &scan);
+    } else {
+        result = bcres_list_models(buffer, size, print_model, &scan);
+    }
+    if (result == ROM3DS_INVALID_FORMAT) {
+        report_error(listing->log, "%s: %s\n", label, rom3ds_error_string(result));
+        ++listing->failures;
+    } else if (result != ROM3DS_OK) {
+        listing->error = result;
+    }
+}
+
+/* Returns nonzero only for errors that must stop the listing. */
+static int print_models(struct listing *listing, const rom3ds_entry *entry,
+                        const char *path)
+{
+    unsigned char *buffer, *unpacked = NULL;
+    size_t size = (size_t)entry->size;
+    rom3ds_result result;
+
+    if (entry->size > MAX_CONTAINER_SIZE) {
+        report_error(listing->log, "%s: file is too large\n", path);
+        ++listing->failures;
+        return 0;
+    }
+    buffer = malloc(size ? size : 1);
+    if (!buffer) {
+        listing->error = ROM3DS_OUT_OF_MEMORY;
+        return 1;
+    }
+    result = rom3ds_read(listing->rom, entry, 0, buffer, size);
+    if (result == ROM3DS_OK && has_extension(entry->name, ".zrc")) {
+        void *out;
+        result = lz11_decompress(buffer, size, (size_t)MAX_CONTAINER_SIZE, &out, &size);
+        if (result == ROM3DS_OK) unpacked = out;
+    }
+    if (result == ROM3DS_OK) {
+        scan_models(listing, path, unpacked ? unpacked : buffer, size, 0);
+    } else if (result == ROM3DS_INVALID_FORMAT) {
+        report_error(listing->log, "%s: %s\n", path, rom3ds_error_string(result));
+        ++listing->failures;
+    } else {
+        listing->error = result;
+    }
+    free(unpacked);
     free(buffer);
     return listing->error != ROM3DS_OK;
 }
@@ -202,7 +325,15 @@ static int list_entry(const rom3ds_entry *entry, void *user)
             return 1;
         }
     } else {
-        if (listing->texture_info) {
+        if (listing->models) {
+            if ((has_extension(entry->name, ".bcres") ||
+                 has_extension(entry->name, ".arc") ||
+                 has_extension(entry->name, ".zrc")) &&
+                print_models(listing, entry, path)) {
+                free(path);
+                return 1;
+            }
+        } else if (listing->texture_info) {
             if (is_texture(entry->name) && print_texture(listing, entry, path)) {
                 free(path);
                 return 1;
@@ -228,13 +359,17 @@ int main(int argc, char **argv)
 
     if (argc == 2 && strcmp(argv[1], "--help") != 0 &&
         strcmp(argv[1], "--textures") != 0 &&
-        strcmp(argv[1], "--texture-info") != 0) {
+        strcmp(argv[1], "--texture-info") != 0 &&
+        strcmp(argv[1], "--models") != 0) {
         rom_path = argv[1];
     } else if (argc == 3 && strcmp(argv[1], "--textures") == 0) {
         listing.textures_only = 1;
         rom_path = argv[2];
     } else if (argc == 3 && strcmp(argv[1], "--texture-info") == 0) {
         listing.texture_info = 1;
+        rom_path = argv[2];
+    } else if (argc == 3 && strcmp(argv[1], "--models") == 0) {
+        listing.models = 1;
         rom_path = argv[2];
     }
     if (rom_path) {

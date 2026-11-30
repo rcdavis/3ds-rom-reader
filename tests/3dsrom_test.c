@@ -1,4 +1,5 @@
 #include "3dsrom.h"
+#include "archive_fixture.h"
 #include "bctex_fixture.h"
 
 #include <stdio.h>
@@ -147,6 +148,59 @@ static void texture_info_fixture(const char *path)
     CHECK(fclose(f) == 0);
 }
 
+/* Root files: a model, the same model nested in a DARC and an LZ11 DARC, and a bad DARC. */
+static void models_fixture(const char *path)
+{
+    static const char *const names[] = {"model.bcres", "pack.arc", "pack.zrc", "bad.arc"};
+    unsigned char table[0x100] = {0}, data[0x400] = {0}, value[8] = {0};
+    unsigned char model[MODEL_FIXTURE_SIZE], inner[0x200] = {0}, outer[0x400] = {0};
+    size_t sizes[4], offsets[4], entry = 0, used = 0, i, inner_size, outer_size;
+    long level3 = 0x1400;
+    FILE *f;
+
+    fixture(path, 0, 0, 0);
+    model_fixture(model);
+    inner_size = darc_wrap(inner, "x", "m.bcres", model, sizeof(model));
+    outer_size = darc_wrap(outer, "d", "n.arc", inner, inner_size);
+    sizes[0] = sizeof(model);
+    sizes[1] = outer_size;
+    sizes[3] = 5;
+    memcpy(data, model, sizes[0]);
+    offsets[0] = 0;
+    memcpy(data + 0x100, outer, outer_size);
+    offsets[1] = 0x100;
+    offsets[2] = 0x100 + ((outer_size + 15) & ~(size_t)15);
+    sizes[2] = lz11_literal(data + offsets[2], outer, outer_size);
+    offsets[3] = offsets[2] + ((sizes[2] + 15) & ~(size_t)15);
+    memcpy(data + offsets[3], "hello", 5);
+    used = offsets[3] + 5;
+    CHECK(used <= sizeof(data));
+
+    for (i = 0; i < 4; ++i) {
+        size_t next = entry + 32 + ((strlen(names[i]) * 2 + 3) & ~(size_t)3);
+        texture_entry(table + entry, 0, i == 3 ? UINT32_MAX : (uint32_t)next, names[i]);
+        put32(table + entry + 8, (uint32_t)offsets[i]);
+        put32(table + entry + 16, (uint32_t)sizes[i]);
+        entry = next;
+    }
+    CHECK(entry <= sizeof(table));
+    f = fopen(path, "r+b");
+    CHECK(f != NULL);
+    put32(value, sizeof(table));
+    write_at(f, level3 + 0x20, value, 4);
+    put32(value, 0x180);
+    write_at(f, level3 + 0x24, value, 4);
+    put32(value, 0);
+    write_at(f, level3 + 0x40 + 12, value, 4);
+    put32(value, UINT32_MAX);
+    write_at(f, level3 + 0x40 + 36, value, 4);
+    write_at(f, level3 + 0x80, table, sizeof(table));
+    write_at(f, level3 + 0x180, data, used);
+    put32(value, 0x1000);
+    write_at(f, 0x400 + 0x44, value, 4);
+    CHECK(fclose(f) == 0);
+}
+
 struct state { rom3ds_entry file; rom3ds_directory dir; int count; };
 static int collect(const rom3ds_entry *entry, void *user)
 {
@@ -207,6 +261,9 @@ int main(int argc, char **argv)
         n = snprintf(path_buffer, sizeof(path_buffer), "%s/cli-texture-info.3ds", argv[2]);
         CHECK(n > 0 && (size_t)n < sizeof(path_buffer));
         texture_info_fixture(path_buffer);
+        n = snprintf(path_buffer, sizeof(path_buffer), "%s/cli-models.3ds", argv[2]);
+        CHECK(n > 0 && (size_t)n < sizeof(path_buffer));
+        models_fixture(path_buffer);
         return 0;
     }
     if (argc == 2) {
