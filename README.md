@@ -155,6 +155,23 @@ for embedded models, then the model name. Only entries that start with the
 parsed is reported like a bad texture. Archives are decompressed in memory and
 limited to 256 MiB.
 
+To parse every `.bcres` and print how many objects of each type it holds, or
+to parse a single one and print each of its objects by type and name, pass the
+path as printed by `--models`:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --bcres-info "path/to/game.3ds"
+# /us/0.arc!resident/02.bcres models=237 textures=95 skeletal-animations=13 ...
+./build/viewer-cli/3dsrom-viewer --bcres-info "path/to/game.3ds" \
+    "/us/player/m501.zrc!character/fmdl.arc/fmdl/00.bcres"
+#   models WpnPillar01
+#   textures WpnPillar01_Mask
+```
+
+The path may also name an archive, which parses every `.bcres` inside it. An
+unknown path is an error. Only the object names and counts are read, not
+model geometry.
+
 Texture listing matches `.bctex` filenames case-insensitively. It does not
 validate their contents, recognize other texture formats, or inspect archives
 for embedded textures.

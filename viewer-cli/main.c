@@ -17,7 +17,7 @@
 #endif
 
 #define ERROR_LOG "3dsrom-viewer-error.log"
-#define USAGE "Usage: %s [--textures | --texture-info | --models] <unencrypted.3ds>\n"
+#define USAGE "Usage: %s [--textures | --texture-info | --models | --bcres-info [archive-path]] <unencrypted.3ds>\n"
 #define MAX_TEXTURE_SIZE (UINT64_C(256) << 20)
 #define MAX_CONTAINER_SIZE (UINT64_C(256) << 20)
 #define MAX_ARCHIVE_DEPTH 8
@@ -89,6 +89,9 @@ struct listing {
     int textures_only;
     int texture_info;
     int models;
+    int bcres_info;
+    const char *filter;
+    int matched;
     rom3ds *rom;
     FILE *log;
     unsigned long failures;
@@ -156,6 +159,64 @@ static int print_texture(struct listing *listing, const rom3ds_entry *entry,
     return listing->error != ROM3DS_OK;
 }
 
+/* True if `a` is `b` or lies inside it ("b!x", "b/x"). */
+static int inside(const char *a, const char *b)
+{
+    size_t n = strlen(b);
+    return strncmp(a, b, n) == 0 && (a[n] == '\0' || a[n] == '!' || a[n] == '/');
+}
+
+/* Whether `label` can lead to, or contain, the requested bcres. */
+static int wanted(const struct listing *listing, const char *label)
+{
+    return !listing->filter || inside(label, listing->filter) ||
+           inside(listing->filter, label);
+}
+
+struct object_print {
+    struct listing *listing;
+    bcres_type type;
+};
+
+static int print_object(const char *name, void *user)
+{
+    const struct object_print *print = user;
+    printf("  %s ", bcres_type_name(print->type));
+    print_name(name);
+    if (putchar('\n') == EOF) print->listing->error = ROM3DS_IO_ERROR;
+    return print->listing->error != ROM3DS_OK;
+}
+
+/*
+ * Without a requested path, prints the object counts of a bcres on one line.
+ * With one, prints its label and then every object by type and name.
+ */
+static rom3ds_result describe_bcres(struct listing *listing, const char *label,
+                                    const unsigned char *buffer, size_t size)
+{
+    bcres_info info;
+    struct object_print print;
+    rom3ds_result result = bcres_parse(buffer, size, &info);
+    int type;
+
+    if (result != ROM3DS_OK || (listing->filter && !inside(label, listing->filter)))
+        return result;
+    listing->matched = 1;
+    printf("%s", label);
+    for (type = 0; type < BCRES_TYPE_COUNT && !listing->filter; ++type)
+        if (info.counts[type]) printf(" %s=%u", bcres_type_name((bcres_type)type),
+                                      info.counts[type]);
+    if (putchar('\n') == EOF) listing->error = ROM3DS_IO_ERROR;
+    print.listing = listing;
+    for (type = 0; listing->filter && result == ROM3DS_OK &&
+                   listing->error == ROM3DS_OK && type < BCRES_TYPE_COUNT; ++type) {
+        print.type = (bcres_type)type;
+        if (info.counts[type])
+            result = bcres_list(buffer, size, print.type, print_object, &print);
+    }
+    return result;
+}
+
 struct model_scan {
     struct listing *listing;
     const char *label;
@@ -199,7 +260,8 @@ static int scan_archive_entry(const darc_entry *entry, void *user)
     memcpy(label, scan->label, length);
     label[length] = scan->depth == 0 ? '!' : '/';
     memcpy(label + length + 1, entry->path, label_size + 1);
-    scan_models(scan->listing, label, data, (size_t)entry->size, scan->depth + 1);
+    if (wanted(scan->listing, label))
+        scan_models(scan->listing, label, data, (size_t)entry->size, scan->depth + 1);
     free(label);
     return scan->listing->error != ROM3DS_OK;
 }
@@ -222,6 +284,8 @@ static void scan_models(struct listing *listing, const char *label,
     }
     if (size >= 4 && memcmp(buffer, "darc", 4) == 0) {
         result = darc_list(buffer, size, scan_archive_entry, &scan);
+    } else if (listing->bcres_info) {
+        result = describe_bcres(listing, label, buffer, size);
     } else {
         result = bcres_list_models(buffer, size, print_model, &scan);
     }
@@ -241,6 +305,7 @@ static int print_models(struct listing *listing, const rom3ds_entry *entry,
     size_t size = (size_t)entry->size;
     rom3ds_result result;
 
+    if (!wanted(listing, path)) return 0;
     if (entry->size > MAX_CONTAINER_SIZE) {
         report_error(listing->log, "%s: file is too large\n", path);
         ++listing->failures;
@@ -360,7 +425,8 @@ int main(int argc, char **argv)
     if (argc == 2 && strcmp(argv[1], "--help") != 0 &&
         strcmp(argv[1], "--textures") != 0 &&
         strcmp(argv[1], "--texture-info") != 0 &&
-        strcmp(argv[1], "--models") != 0) {
+        strcmp(argv[1], "--models") != 0 &&
+        strcmp(argv[1], "--bcres-info") != 0) {
         rom_path = argv[1];
     } else if (argc == 3 && strcmp(argv[1], "--textures") == 0) {
         listing.textures_only = 1;
@@ -371,6 +437,11 @@ int main(int argc, char **argv)
     } else if (argc == 3 && strcmp(argv[1], "--models") == 0) {
         listing.models = 1;
         rom_path = argv[2];
+    } else if ((argc == 3 || argc == 4) && strcmp(argv[1], "--bcres-info") == 0) {
+        listing.models = 1;
+        listing.bcres_info = 1;
+        rom_path = argv[2];
+        if (argc == 4) listing.filter = argv[3];
     }
     if (rom_path) {
         int same = log_is_input(rom_path);
@@ -417,6 +488,10 @@ int main(int argc, char **argv)
     if (result == ROM3DS_OK && fflush(stdout) == EOF) result = ROM3DS_IO_ERROR;
     if (result != ROM3DS_OK) {
         report_error(log, "%s: %s\n", rom_path, rom3ds_error_string(result));
+        status = 1;
+    }
+    if (listing.filter && result == ROM3DS_OK && !listing.matched) {
+        report_error(log, "%s: no bcres found at %s\n", rom_path, listing.filter);
         status = 1;
     }
     if (listing.failures) status = 1;
