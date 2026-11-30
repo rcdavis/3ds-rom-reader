@@ -115,8 +115,9 @@ typedef enum {
 /*
  * A bone. Bone 0 is the root; every other bone's parent has a lower index.
  * Matrices are 3x4, row-major, with the translation in the fourth column,
- * exactly as stored: depending on the scaling rule the world matrix is not
- * always the product of the parent's world matrix and the local one.
+ * exactly as stored. In this ROM the stored world matrix is usually not the
+ * composition of the parent's world and the local matrix; use pose_evaluate
+ * (3dspose.h) for world and skinning matrices.
  */
 typedef struct {
     const char *name;

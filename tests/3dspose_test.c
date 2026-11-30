@@ -1,0 +1,305 @@
+#include "3dsarc.h"
+#include "3dsbcres.h"
+#include "3dspose.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(x) do { if (!(x)) { \
+    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); exit(1); \
+} } while (0)
+
+#define FIXTURE_SIZE 0x560
+#define MODEL_DICT 0xa0
+#define ANIM_DICT 0xd0
+#define MODEL 0x100
+#define SKELETON 0x1f0
+#define BONE_DICT 0x220
+#define BONES 0x260
+#define BONE_SIZE 0xe0
+#define ANIM 0x420
+#define ELEMENT_DICT 0x450
+#define QUAT_ELEMENT 0x490
+#define ROTATION_TRACK 0x4b0
+#define TRANSFORM_ELEMENT 0x4d0
+#define NAMES 0x510
+#define MAX_BONES 4096
+#define PI_2 1.57079632679f
+
+struct walk {
+    rom3ds *rom;
+    unsigned long parsed;
+    unsigned long animated;
+};
+
+static unsigned long bind_ok, bind_total;
+
+static void put32(unsigned char *p, uint32_t n)
+{
+    p[0] = (unsigned char)n;
+    p[1] = (unsigned char)(n >> 8);
+    p[2] = (unsigned char)(n >> 16);
+    p[3] = (unsigned char)(n >> 24);
+}
+
+static void putf(unsigned char *p, float f)
+{
+    uint32_t bits;
+    memcpy(&bits, &f, sizeof bits);
+    put32(p, bits);
+}
+
+/* Stores the self-relative offset of `target` at `field`. */
+static void ref(unsigned char *b, uint32_t field, uint32_t target)
+{
+    put32(b + field, target - field);
+}
+
+static int near(float a, float b)
+{
+    return a - b < 1e-4f && b - a < 1e-4f;
+}
+
+static void fixture(unsigned char *b)
+{
+    uint32_t i, slot;
+
+    memset(b, 0, FIXTURE_SIZE);
+    memcpy(b, "CGFX\xff\xfe", 6);
+    b[6] = 0x14;
+    put32(b + 0xc, FIXTURE_SIZE);
+    put32(b + 0x10, 1);
+    memcpy(b + 0x14, "DATA", 4);
+    put32(b + 0x14 + 8 + BCRES_MODELS * 8, 1);
+    ref(b, 0x14 + 0xc + BCRES_MODELS * 8, MODEL_DICT);
+    put32(b + 0x14 + 8 + BCRES_SKELETAL_ANIMATIONS * 8, 1);
+    ref(b, 0x14 + 0xc + BCRES_SKELETAL_ANIMATIONS * 8, ANIM_DICT);
+    memcpy(b + MODEL_DICT, "DICT", 4);
+    put32(b + MODEL_DICT + 8, 1);
+    ref(b, MODEL_DICT + 0x1c + 8, NAMES);
+    ref(b, MODEL_DICT + 0x1c + 0xc, MODEL);
+    memcpy(b + ANIM_DICT, "DICT", 4);
+    put32(b + ANIM_DICT + 8, 1);
+    ref(b, ANIM_DICT + 0x1c + 8, NAMES + 0x18);
+    ref(b, ANIM_DICT + 0x1c + 0xc, ANIM);
+    memcpy(b + NAMES, "model", 6);
+    memcpy(b + NAMES + 8, "root", 5);
+    memcpy(b + NAMES + 0x10, "child", 6);
+    memcpy(b + NAMES + 0x18, "anim", 5);
+    memcpy(b + NAMES + 0x20, "SkeletalAnimation", 18);
+
+    /* A model with a skeleton and nothing else. */
+    put32(b + MODEL, 0x80);
+    memcpy(b + MODEL + 4, "CMDL", 4);
+    ref(b, MODEL + 0xc, NAMES);
+    ref(b, MODEL + 0xe0, SKELETON);
+    memcpy(b + SKELETON + 4, "SOBJ", 4);
+    put32(b + SKELETON + 0x18, 2);
+    ref(b, SKELETON + 0x1c, BONE_DICT);
+    put32(b + SKELETON + 0x28, CMDL_SCALING_SOFTIMAGE);
+    memcpy(b + BONE_DICT, "DICT", 4);
+    put32(b + BONE_DICT + 8, 2);
+    for (i = 0; i < 2; ++i) {
+        unsigned char *bone = b + BONES + i * BONE_SIZE;
+        ref(b, BONE_DICT + 0x1c + i * 16 + 8, NAMES + 8 + i * 8);
+        ref(b, BONE_DICT + 0x1c + i * 16 + 0xc, BONES + i * BONE_SIZE);
+        ref(b, BONES + i * BONE_SIZE, NAMES + 8 + i * 8);
+        put32(bone + 8, i);
+        put32(bone + 0xc, i ? 0 : 0xffffffffu);
+        for (slot = 0; slot < 3; ++slot) putf(bone + 0x20 + slot * 4, 1.0f);
+        putf(bone + 0x38, i ? 0.0f : 5.0f);
+        putf(bone + 0x38 + 4, i ? 2.0f : 0.0f);
+        for (slot = 0; slot < 3; ++slot) putf(bone + 0xa4 + slot * 20, 1.0f);
+    }
+    putf(b + BONES + 0xa4 + 12, -5.0f);
+
+    /* One animation: the root has a baked rotation (90 degrees about Z), the child
+       a constant Z rotation of 90 degrees and X translation of 1. */
+    memcpy(b + ANIM, "CANM", 4);
+    ref(b, ANIM + 8, NAMES + 0x18);
+    ref(b, ANIM + 0xc, NAMES + 0x20);
+    putf(b + ANIM + 0x14, 10.0f);
+    put32(b + ANIM + 0x18, 2);
+    ref(b, ANIM + 0x1c, ELEMENT_DICT);
+    memcpy(b + ELEMENT_DICT, "DICT", 4);
+    put32(b + ELEMENT_DICT + 8, 2);
+    for (i = 0; i < 2; ++i) {
+        uint32_t at = i ? TRANSFORM_ELEMENT : QUAT_ELEMENT;
+        ref(b, ELEMENT_DICT + 0x1c + i * 16 + 8, NAMES + 8 + i * 8);
+        ref(b, ELEMENT_DICT + 0x1c + i * 16 + 0xc, at);
+        ref(b, at + 4, NAMES + 8 + i * 8);
+        put32(b + at + 8, i ? CANM_TRANSFORM : CANM_QUAT_TRANSFORM);
+    }
+    put32(b + QUAT_ELEMENT, 0x2 | 0x8 | 0x20);
+    ref(b, QUAT_ELEMENT + 0xc, ROTATION_TRACK);
+    put32(b + ROTATION_TRACK + 0xc, 1);
+    putf(b + ROTATION_TRACK + 0x10 + 8, 0.70710678f);
+    putf(b + ROTATION_TRACK + 0x10 + 12, 0.70710678f);
+    {
+        uint32_t flags = 0;
+        for (slot = 0; slot < 10; ++slot) {
+            if (slot == CANM_ROTATION_Z || slot == CANM_TRANSLATION_X) flags |= 1u << (6 + slot);
+            else flags |= 1u << (16 + slot);
+        }
+        put32(b + TRANSFORM_ELEMENT, flags);
+    }
+    putf(b + TRANSFORM_ELEMENT + 0xc + CANM_ROTATION_Z * 4, PI_2);
+    putf(b + TRANSFORM_ELEMENT + 0xc + CANM_TRANSLATION_X * 4, 1.0f);
+}
+
+static int is_finite(float v)
+{
+    return v - v == 0.0f;
+}
+
+static int near_identity(const float m[12])
+{
+    int i;
+    for (i = 0; i < 12; ++i) {
+        float expected = (i == 0 || i == 5 || i == 10) ? 1.0f : 0.0f;
+        float tolerance = i % 4 == 3 ? 1.0f : 0.01f;
+        float d = m[i] - expected;
+        if (!is_finite(m[i]) || d > tolerance || -d > tolerance) return 0;
+    }
+    return 1;
+}
+
+/* Poses a model; for the bind pose also counts skin matrices close to identity. */
+static void check_pose(const cmdl_model *model, const canm_animation *anim, float frame,
+                       int bind)
+{
+    static float world[MAX_BONES][12], skin[MAX_BONES][12];
+    uint32_t i;
+    int j;
+
+    CHECK(pose_evaluate(model, anim, frame, world, skin) == ROM3DS_OK);
+    for (i = 0; i < model->bone_count; ++i) {
+        if (bind) {
+            ++bind_total;
+            if (near_identity(skin[i])) ++bind_ok;
+        } else {
+            for (j = 0; j < 12; ++j) CHECK(is_finite(world[i][j]) && is_finite(skin[i][j]));
+        }
+    }
+}
+
+static void test_pose(void)
+{
+    static unsigned char b[FIXTURE_SIZE];
+    cmdl_model model;
+    canm_animation anim;
+    float world[2][12], skin[2][12];
+
+    fixture(b);
+    CHECK(cmdl_open(b, sizeof b, 0, &model) == ROM3DS_OK && model.bone_count == 2);
+    CHECK(canm_open(b, sizeof b, BCRES_SKELETAL_ANIMATIONS, 0, &anim) == ROM3DS_OK);
+
+    /* Bind pose: translations add up, inverse bind cancels the root. */
+    CHECK(pose_evaluate(&model, NULL, 0.0f, world, skin) == ROM3DS_OK);
+    CHECK(near(world[0][3], 5.0f) && near(world[1][3], 5.0f) && near(world[1][7], 2.0f));
+    CHECK(near(world[1][0], 1.0f) && near(world[1][5], 1.0f) && near(world[1][10], 1.0f));
+    CHECK(near(skin[0][3], 0.0f) && near(skin[0][0], 1.0f));
+
+    /* Both bones rotate 90 degrees about Z; the child's translation (1, 2, 0)
+       is rotated by the root. */
+    CHECK(pose_evaluate(&model, &anim, 3.0f, world, NULL) == ROM3DS_OK);
+    CHECK(near(world[0][0], 0.0f) && near(world[0][4], 1.0f) && near(world[0][1], -1.0f));
+    CHECK(near(world[0][3], 5.0f));
+    CHECK(near(world[1][0], -1.0f) && near(world[1][5], -1.0f));
+    CHECK(near(world[1][3], 3.0f) && near(world[1][7], 1.0f));
+
+    CHECK(pose_evaluate(&model, NULL, 0.0f, NULL, NULL) == ROM3DS_INVALID_ARGUMENT);
+    memset(&model, 0, sizeof model);
+    CHECK(pose_evaluate(&model, NULL, 0.0f, world, NULL) == ROM3DS_INVALID_ARGUMENT);
+}
+
+struct scan {
+    struct walk *w;
+    const unsigned char *base;
+};
+
+static void scan_buffer(struct walk *w, const unsigned char *data, size_t size);
+
+static int scan_entry(const darc_entry *entry, void *user)
+{
+    const struct scan *scan = user;
+    if (!entry->is_directory && entry->size >= 4)
+        scan_buffer(scan->w, scan->base + entry->offset, (size_t)entry->size);
+    return 0;
+}
+
+static void scan_buffer(struct walk *w, const unsigned char *data, size_t size)
+{
+    struct scan scan;
+    void *unpacked;
+    size_t unpacked_size;
+    bcres_info info;
+    uint32_t i;
+
+    if (size < 4) return;
+    scan.w = w;
+    scan.base = data;
+    if (memcmp(data, "CGFX", 4) == 0) {
+        CHECK(bcres_parse(data, size, &info) == ROM3DS_OK);
+        for (i = 0; i < info.counts[BCRES_MODELS]; ++i) {
+            cmdl_model model;
+            uint32_t a;
+            CHECK(cmdl_open(data, size, i, &model) == ROM3DS_OK);
+            if (!model.bone_count || model.bone_count > MAX_BONES) continue;
+            check_pose(&model, NULL, 0.0f, 1);
+            ++w->parsed;
+            for (a = 0; a < info.counts[BCRES_SKELETAL_ANIMATIONS]; ++a) {
+                canm_animation anim;
+                CHECK(canm_open(data, size, BCRES_SKELETAL_ANIMATIONS, a, &anim) == ROM3DS_OK);
+                check_pose(&model, &anim, 0.0f, 0);
+                check_pose(&model, &anim, anim.frame_count / 2, 0);
+                check_pose(&model, &anim, anim.frame_count + 3, 0);
+                ++w->animated;
+            }
+        }
+    } else if (memcmp(data, "darc", 4) == 0) {
+        CHECK(darc_list(data, size, scan_entry, &scan) == ROM3DS_OK);
+    } else if (data[0] == 0x11 &&
+               lz11_decompress(data, size, (size_t)256 << 20, &unpacked,
+                               &unpacked_size) == ROM3DS_OK) {
+        scan_buffer(w, unpacked, unpacked_size);
+        free(unpacked);
+    }
+}
+
+static int walk_entry(const rom3ds_entry *entry, void *user)
+{
+    struct walk *w = user;
+    unsigned char *buffer;
+    const char *dot;
+    if (entry->type == ROM3DS_DIRECTORY)
+        return rom3ds_list(w->rom, entry->directory, walk_entry, w) != ROM3DS_OK;
+    dot = strrchr(entry->name, '.');
+    if (!dot || (strcmp(dot, ".arc") != 0 && strcmp(dot, ".zrc") != 0 &&
+                 strcmp(dot, ".bcres") != 0) ||
+        entry->size > ((uint64_t)256 << 20))
+        return 0;
+    buffer = malloc((size_t)entry->size);
+    CHECK(buffer != NULL);
+    CHECK(rom3ds_read(w->rom, entry, 0, buffer, (size_t)entry->size) == ROM3DS_OK);
+    scan_buffer(w, buffer, (size_t)entry->size);
+    free(buffer);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 2) {
+        struct walk w = {0};
+        CHECK(rom3ds_open(argv[1], &w.rom) == ROM3DS_OK);
+        CHECK(rom3ds_list(w.rom, ROM3DS_ROOT, walk_entry, &w) == ROM3DS_OK);
+        printf("Posed %lu models, %lu with animations; bind skin matrices: %lu of %lu near identity\n",
+               w.parsed, w.animated, bind_ok, bind_total);
+        CHECK(w.parsed > 0 && bind_ok * 100 >= bind_total * 99);
+        rom3ds_close(w.rom);
+        return 0;
+    }
+    test_pose();
+    return 0;
+}

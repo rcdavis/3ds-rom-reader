@@ -4,6 +4,7 @@
 #include "3dscfnt.h"
 #include "3dscanm.h"
 #include "3dscmdl.h"
+#include "3dspose.h"
 #include "3dscsar.h"
 #include "3dssmdh.h"
 #include "3dsmsbt.h"
@@ -24,7 +25,7 @@
 #endif
 
 #define ERROR_LOG "3dsrom-viewer-error.log"
-#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --messages | --sound-archives | --fonts | --icons | --cgfx-textures | --mesh-info | --anim-info | --bcres-info [archive-path]] <unencrypted.3ds>\n"
+#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --messages | --sound-archives | --fonts | --icons | --cgfx-textures | --mesh-info | --anim-info | --pose-info | --bcres-info [archive-path]] <unencrypted.3ds>\n"
 #define MAX_TEXTURE_SIZE (UINT64_C(256) << 20)
 #define MAX_CONTAINER_SIZE (UINT64_C(256) << 20)
 #define MAX_ARCHIVE_DEPTH 8
@@ -106,6 +107,7 @@ struct listing {
     int cgfx_textures;
     int mesh_info;
     int anim_info;
+    int pose_info;
     const char *filter;
     int matched;
     rom3ds *rom;
@@ -483,6 +485,81 @@ static rom3ds_result describe_animations(struct listing *listing, const char *la
     return ROM3DS_OK;
 }
 
+/* Counts the skeletal animations of a container with an element for some bone. */
+static uint32_t count_animating(const unsigned char *buffer, size_t size, uint32_t animations,
+                                const cmdl_model *model)
+{
+    uint32_t a, e, b, count = 0;
+
+    for (a = 0; a < animations; ++a) {
+        canm_animation anim;
+        int found = 0;
+        if (canm_open(buffer, size, BCRES_SKELETAL_ANIMATIONS, a, &anim) != ROM3DS_OK)
+            continue;
+        for (e = 0; e < anim.element_count && !found; ++e) {
+            canm_element element;
+            if (canm_get_element(&anim, e, &element) != ROM3DS_OK) continue;
+            for (b = 0; b < model->bone_count && !found; ++b) {
+                cmdl_bone bone;
+                found = cmdl_get_bone(model, b, &bone) == ROM3DS_OK &&
+                        strcmp(bone.name, element.name) == 0;
+            }
+        }
+        count += (uint32_t)found;
+    }
+    return count;
+}
+
+/*
+ * Prints the posable models of a CGFX container. With a path filter, prints
+ * each bone's bind-pose world position too.
+ */
+static rom3ds_result describe_poses(struct listing *listing, const char *label,
+                                    const unsigned char *buffer, size_t size)
+{
+    bcres_info info;
+    rom3ds_result result = bcres_parse(buffer, size, &info);
+    uint32_t i, b;
+
+    if (result != ROM3DS_OK || (listing->filter && !inside(label, listing->filter)))
+        return result;
+    listing->matched = 1;
+    for (i = 0; i < info.counts[BCRES_MODELS] && listing->error == ROM3DS_OK; ++i) {
+        cmdl_model model;
+        float (*world)[12];
+
+        result = cmdl_open(buffer, size, i, &model);
+        if (result != ROM3DS_OK) return result;
+        if (!model.bone_count) continue;
+        world = malloc((size_t)model.bone_count * sizeof *world);
+        if (!world) {
+            listing->error = ROM3DS_OUT_OF_MEMORY;
+            return ROM3DS_OUT_OF_MEMORY;
+        }
+        result = pose_evaluate(&model, NULL, 0.0f, world, NULL);
+        if (result == ROM3DS_OK) {
+            printf("%s#%u ", label, i);
+            print_name(model.name);
+            printf(" bones=%u animations=%u animating=%u\n", model.bone_count,
+                   info.counts[BCRES_SKELETAL_ANIMATIONS],
+                   count_animating(buffer, size, info.counts[BCRES_SKELETAL_ANIMATIONS],
+                                   &model));
+            for (b = 0; listing->filter && b < model.bone_count; ++b) {
+                cmdl_bone bone;
+                if (cmdl_get_bone(&model, b, &bone) != ROM3DS_OK) continue;
+                printf("  bone ");
+                print_name(bone.name);
+                printf(" parent=%d world=(%g, %g, %g)\n", bone.parent, world[b][3],
+                       world[b][7], world[b][11]);
+            }
+            if (ferror(stdout)) listing->error = ROM3DS_IO_ERROR;
+        }
+        free(world);
+        if (result != ROM3DS_OK) return result;
+    }
+    return ROM3DS_OK;
+}
+
 /* Prints every texture embedded in a CGFX container (.bcres or .bin). */
 static rom3ds_result print_cgfx_textures(struct listing *listing, const char *label,
                                          const unsigned char *buffer, size_t size)
@@ -687,6 +764,8 @@ static void scan_models(struct listing *listing, const char *label,
         result = describe_meshes(listing, label, buffer, size);
     } else if (listing->anim_info) {
         result = describe_animations(listing, label, buffer, size);
+    } else if (listing->pose_info) {
+        result = describe_poses(listing, label, buffer, size);
     } else if (listing->cgfx_textures) {
         result = print_cgfx_textures(listing, label, buffer, size);
     } else if (listing->icons) {
@@ -857,6 +936,7 @@ int main(int argc, char **argv)
         strcmp(argv[1], "--cgfx-textures") != 0 &&
         strcmp(argv[1], "--mesh-info") != 0 &&
         strcmp(argv[1], "--anim-info") != 0 &&
+        strcmp(argv[1], "--pose-info") != 0 &&
         strcmp(argv[1], "--bcres-info") != 0) {
         rom_path = argv[1];
     } else if (argc == 3 && strcmp(argv[1], "--textures") == 0) {
@@ -902,6 +982,11 @@ int main(int argc, char **argv)
     } else if ((argc == 3 || argc == 4) && strcmp(argv[1], "--anim-info") == 0) {
         listing.models = 1;
         listing.anim_info = 1;
+        rom_path = argv[2];
+        if (argc == 4) listing.filter = argv[3];
+    } else if ((argc == 3 || argc == 4) && strcmp(argv[1], "--pose-info") == 0) {
+        listing.models = 1;
+        listing.pose_info = 1;
         rom_path = argv[2];
         if (argc == 4) listing.filter = argv[3];
     } else if ((argc == 3 || argc == 4) && strcmp(argv[1], "--bcres-info") == 0) {

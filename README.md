@@ -225,9 +225,9 @@ Meshes, shapes, submeshes, index buffers (triangle lists), interleaved or
 fixed vertex attributes and skeletons (`model.bone_count` bones, bone 0 being
 the root and every parent coming before its children) are supported. A
 submesh's bone table maps the bone indices in vertex data to skeleton bones.
-Bone matrices are returned as stored (3x4, row-major): with the Softimage
-scaling rule used by this ROM the world matrix is not simply the parent's
-world matrix times the local one. Material contents are not parsed.
+Bone matrices are returned as stored (3x4, row-major). The stored world
+matrices of this ROM are usually not the composition of parent and local
+matrices (see "Posing" below for that). Material contents are not parsed.
 
 ## CANM animations
 
@@ -261,6 +261,26 @@ repeat modes (none, repeat, mirrored, relative). Hermite keys are interpolated
 with their stored slopes (value per frame, which fit the ROM data without
 further scaling); step/linear keys step unless the curve's linear flag is set.
 Absent curves report that so callers can use the bind pose.
+
+## Posing
+
+`3dspose.h` combines a skeleton and a skeletal animation:
+
+```c
+float (*world)[12] = malloc(model.bone_count * sizeof *world);
+float (*skin)[12] = malloc(model.bone_count * sizeof *skin);
+pose_evaluate(&model, &anim, frame, world, skin);   /* anim may be NULL: bind pose */
+```
+
+Each bone starts from its bind scale, Euler rotation (radians, Rz * Ry * Rx)
+and translation; the components its same-named animation element animates are
+replaced by the evaluated curves (or baked quaternion tracks). `world` holds
+row-major 3x4 matrices, each the parent's world matrix times the local one;
+`skin` is `world` times the bone's inverse bind matrix. On the reference ROM
+this composition reproduces the stored inverse bind matrices for 99.8% of
+bones (the rest have zero scale). The model's declared scaling rule is
+ignored, since it does not match the data. The frame is passed to the curves
+as is; the animation's own loop mode is not applied.
 
 ## CLI viewer
 
@@ -348,6 +368,15 @@ path:
 ```sh
 ./build/viewer-cli/3dsrom-viewer --anim-info "path/to/game.3ds"
 ./build/viewer-cli/3dsrom-viewer --anim-info "path/to/game.3ds" "/us/0.arc!resident/01.bcres"
+```
+
+To list the models with a skeleton (bone count, skeletal animations in the
+same container, and how many of those animate one of the bones), or the
+bind-pose world position of every bone of those whose label contains a path:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --pose-info "path/to/game.3ds"
+./build/viewer-cli/3dsrom-viewer --pose-info "path/to/game.3ds" "/us/0.arc!resident/02.bcres"
 ```
 
 To list the 3D models, the viewer searches every `.bcres` file, and every

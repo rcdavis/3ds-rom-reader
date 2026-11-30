@@ -1,0 +1,39 @@
+#ifndef POSE3DS_H
+#define POSE3DS_H
+
+#include "3dscanm.h"
+#include "3dscmdl.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * Evaluates the skeleton of `model` at `frame` of a skeletal animation.
+ *
+ * Each bone starts from its bind-pose scale, rotation (Euler, radians,
+ * applied as Rz * Ry * Rx) and translation. If `anim` has an element named
+ * after the bone, the components it animates replace them: transform
+ * elements per curve slot, quaternion transform elements per track
+ * (quaternions are stored x, y, z, w). `anim` may be NULL for the bind pose.
+ *
+ * `world` receives bone_count row-major 3x4 matrices (the implicit fourth row
+ * is 0 0 0 1), each the parent's world matrix times the bone's local matrix
+ * (local linear part = rotation * scale). This is the composition the
+ * stored inverse bind matrices of this ROM correspond to, whatever scaling
+ * rule the model declares. `skin`, if not NULL, receives the world matrix
+ * times the bone's inverse bind matrix, which maps bind-pose vertices to the
+ * posed ones.
+ *
+ * Bones are matched to elements by name, so this takes time proportional to
+ * bone_count * element_count. Returns ROM3DS_INVALID_ARGUMENT if the model
+ * has no skeleton or `world` is NULL.
+ */
+rom3ds_result pose_evaluate(const cmdl_model *model, const canm_animation *anim,
+                            float frame, float (*world)[12], float (*skin)[12]);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
