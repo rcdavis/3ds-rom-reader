@@ -227,8 +227,33 @@ the root and every parent coming before its children) are supported. A
 submesh's bone table maps the bone indices in vertex data to skeleton bones.
 Bone matrices are returned as stored (3x4, row-major): with the Softimage
 scaling rule used by this ROM the world matrix is not simply the parent's
-world matrix times the local one. Material contents and animations are not
-parsed.
+world matrix times the local one. Material contents are not parsed.
+
+## CANM animations
+
+`3dscanm.h` reads the animations (skeletal, material, visibility, camera,
+light and fog) of a CGFX container. `canm_open` validates every element up
+front, so the getters cannot fail for in-range indexes:
+
+```c
+canm_animation anim;
+if (canm_open(buffer, size, BCRES_SKELETAL_ANIMATIONS, 0, &anim) == ROM3DS_OK) {
+    canm_element element;
+    canm_get_element(&anim, 0, &element);       /* name (a bone), primitive */
+    canm_curve curve;
+    canm_get_curve(&anim, 0, CANM_TRANSLATION_Z, &curve);
+    canm_key key;
+    if (curve.kind == CANM_CURVE_KEYED)
+        canm_get_key(&curve, 0, &key);          /* frame, value, slopes */
+}
+```
+
+Each component of a float, vector, RGBA or transform element is absent,
+constant or a keyed curve (all eight key encodings are decoded; value and
+frame scaling is applied, Hermite slopes are returned as stored). Boolean
+tracks (`canm_get_boolean`) and baked quaternion transforms
+(`canm_get_quat_transform`) are supported too. Curves are not evaluated, and
+the contents of integer, texture and matrix-transform elements are not decoded.
 
 ## CLI viewer
 
@@ -307,6 +332,15 @@ contains a path:
 ```sh
 ./build/viewer-cli/3dsrom-viewer --mesh-info "path/to/game.3ds"
 ./build/viewer-cli/3dsrom-viewer --mesh-info "path/to/game.3ds" "/us/0.arc!resident/02.bcres"
+```
+
+To list the animations of every container, or the elements and curves
+(`-` absent, a number constant, `keys=n` keyed) of those whose label contains a
+path:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --anim-info "path/to/game.3ds"
+./build/viewer-cli/3dsrom-viewer --anim-info "path/to/game.3ds" "/us/0.arc!resident/01.bcres"
 ```
 
 To list the 3D models, the viewer searches every `.bcres` file, and every

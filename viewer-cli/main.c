@@ -2,6 +2,7 @@
 #include "3dsbcres.h"
 #include "3dsbcstm.h"
 #include "3dscfnt.h"
+#include "3dscanm.h"
 #include "3dscmdl.h"
 #include "3dscsar.h"
 #include "3dssmdh.h"
@@ -23,7 +24,7 @@
 #endif
 
 #define ERROR_LOG "3dsrom-viewer-error.log"
-#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --messages | --sound-archives | --fonts | --icons | --cgfx-textures | --mesh-info | --bcres-info [archive-path]] <unencrypted.3ds>\n"
+#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --messages | --sound-archives | --fonts | --icons | --cgfx-textures | --mesh-info | --anim-info | --bcres-info [archive-path]] <unencrypted.3ds>\n"
 #define MAX_TEXTURE_SIZE (UINT64_C(256) << 20)
 #define MAX_CONTAINER_SIZE (UINT64_C(256) << 20)
 #define MAX_ARCHIVE_DEPTH 8
@@ -104,6 +105,7 @@ struct listing {
     int icons;
     int cgfx_textures;
     int mesh_info;
+    int anim_info;
     const char *filter;
     int matched;
     rom3ds *rom;
@@ -400,6 +402,87 @@ static rom3ds_result describe_meshes(struct listing *listing, const char *label,
     return ROM3DS_OK;
 }
 
+static const char *primitive_name(canm_primitive primitive)
+{
+    static const char *const names[] = {"float", "integer", "boolean", "vector2d",
+                                        "vector3d", "transform", "rgba", "texture",
+                                        "quat-transform", "mtx-transform"};
+    return names[primitive];
+}
+
+static void print_curve(const canm_curve *curve)
+{
+    if (curve->kind == CANM_CURVE_ABSENT) {
+        printf(" -");
+    } else if (curve->kind == CANM_CURVE_CONSTANT) {
+        printf(" %g", curve->value);
+    } else {
+        printf(" keys=%u", curve->key_count);
+    }
+}
+
+/* Prints each element of an opened animation with its curves. */
+static void print_animation_details(const canm_animation *anim)
+{
+    uint32_t i, slot;
+    canm_element element;
+
+    for (i = 0; i < anim->element_count; ++i) {
+        if (canm_get_element(anim, i, &element) != ROM3DS_OK) continue;
+        printf("  element ");
+        print_name(element.name);
+        printf(" %s", primitive_name(element.primitive));
+        if (element.primitive == CANM_BOOLEAN) {
+            canm_boolean_track track;
+            if (canm_get_boolean(anim, i, &track) == ROM3DS_OK)
+                printf(" frames=%u", track.count);
+        } else if (element.primitive == CANM_QUAT_TRANSFORM) {
+            canm_quat_transform q;
+            if (canm_get_quat_transform(anim, i, &q) == ROM3DS_OK)
+                printf(" rotation=%u translation=%u scale=%u", q.rotation.count,
+                       q.translation.count, q.scale.count);
+        } else {
+            for (slot = 0; slot < canm_curve_count(element.primitive); ++slot) {
+                canm_curve curve;
+                if (canm_get_curve(anim, i, slot, &curve) == ROM3DS_OK)
+                    print_curve(&curve);
+            }
+        }
+        printf("\n");
+    }
+}
+
+/*
+ * Prints the animations of a CGFX container. With a path filter, prints each
+ * animation's elements too.
+ */
+static rom3ds_result describe_animations(struct listing *listing, const char *label,
+                                         const unsigned char *buffer, size_t size)
+{
+    bcres_info info;
+    rom3ds_result result = bcres_parse(buffer, size, &info);
+    bcres_type type;
+    uint32_t i;
+
+    if (result != ROM3DS_OK || (listing->filter && !inside(label, listing->filter)))
+        return result;
+    listing->matched = 1;
+    for (type = BCRES_SKELETAL_ANIMATIONS; type <= BCRES_FOG_ANIMATIONS; ++type) {
+        for (i = 0; i < info.counts[type] && listing->error == ROM3DS_OK; ++i) {
+            canm_animation anim;
+            result = canm_open(buffer, size, type, i, &anim);
+            if (result != ROM3DS_OK) return result;
+            printf("%s#%u:%u ", label, (unsigned)type, i);
+            print_name(anim.name);
+            printf(" %s frames=%g loop=%u elements=%u\n", anim.target,
+                   anim.frame_count, anim.loop_mode, anim.element_count);
+            if (listing->filter) print_animation_details(&anim);
+            if (ferror(stdout)) listing->error = ROM3DS_IO_ERROR;
+        }
+    }
+    return ROM3DS_OK;
+}
+
 /* Prints every texture embedded in a CGFX container (.bcres or .bin). */
 static rom3ds_result print_cgfx_textures(struct listing *listing, const char *label,
                                          const unsigned char *buffer, size_t size)
@@ -602,6 +685,8 @@ static void scan_models(struct listing *listing, const char *label,
         result = darc_list(buffer, size, scan_archive_entry, &scan);
     } else if (listing->mesh_info) {
         result = describe_meshes(listing, label, buffer, size);
+    } else if (listing->anim_info) {
+        result = describe_animations(listing, label, buffer, size);
     } else if (listing->cgfx_textures) {
         result = print_cgfx_textures(listing, label, buffer, size);
     } else if (listing->icons) {
@@ -771,6 +856,7 @@ int main(int argc, char **argv)
         strcmp(argv[1], "--icons") != 0 &&
         strcmp(argv[1], "--cgfx-textures") != 0 &&
         strcmp(argv[1], "--mesh-info") != 0 &&
+        strcmp(argv[1], "--anim-info") != 0 &&
         strcmp(argv[1], "--bcres-info") != 0) {
         rom_path = argv[1];
     } else if (argc == 3 && strcmp(argv[1], "--textures") == 0) {
@@ -811,6 +897,11 @@ int main(int argc, char **argv)
     } else if ((argc == 3 || argc == 4) && strcmp(argv[1], "--mesh-info") == 0) {
         listing.models = 1;
         listing.mesh_info = 1;
+        rom_path = argv[2];
+        if (argc == 4) listing.filter = argv[3];
+    } else if ((argc == 3 || argc == 4) && strcmp(argv[1], "--anim-info") == 0) {
+        listing.models = 1;
+        listing.anim_info = 1;
         rom_path = argv[2];
         if (argc == 4) listing.filter = argv[3];
     } else if ((argc == 3 || argc == 4) && strcmp(argv[1], "--bcres-info") == 0) {
