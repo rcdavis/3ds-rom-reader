@@ -410,19 +410,20 @@ bind-pose world position of every bone of those whose label contains a path:
 ```
 
 To export the visible meshes of a container to a binary glTF (`.glb`) file
-(positions, normals and triangles), in the bind pose or posed at a frame of one
-of the skeletal animations in the same container:
+(positions, normals and triangles) with the skeleton and skinning, and
+optionally one of the skeletal animations in the same container:
 
 ```sh
 ./build/viewer-cli/3dsrom-viewer --export-gltf "path/to/game.3ds" "/us/demo/006.zrc!demo/mdl.arc/mdl/22.bcres" model.glb
-./build/viewer-cli/3dsrom-viewer --export-gltf "path/to/game.3ds" "/us/demo/006.zrc!demo/mdl.arc/mdl/22.bcres" posed.glb c02_020_magnh 200
+./build/viewer-cli/3dsrom-viewer --export-gltf "path/to/game.3ds" "/us/demo/006.zrc!demo/mdl.arc/mdl/22.bcres" animated.glb c02_020_magnh
 ```
 
-The frame defaults to 0 and is wrapped by the animation's loop mode. Each
-submesh becomes one glTF mesh and node. The pose is baked into the vertices:
-no skeleton or animation is written, and model transforms, materials and
-texture coordinates are not either. An existing output file is overwritten
-(but never the ROM or the error log).
+Each submesh becomes one glTF mesh and node. Models with a skeleton get bone
+nodes, a skin (joints, inverse bind matrices, `JOINTS_0`/`WEIGHTS_0`) and, if an
+animation is named, translation, rotation and scale channels sampled at every
+frame at an assumed 30 frames per second (quaternion order is unconfirmed).
+Model transforms, materials and texture coordinates are not written. An
+existing output file is overwritten (but never the ROM or the error log).
 
 To list the 3D models, the viewer searches every `.bcres` file, and every
 `.arc` and `.zrc` archive (including archives nested inside archives), for

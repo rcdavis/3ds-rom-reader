@@ -60,6 +60,31 @@ rom3ds_result pose_evaluate_bound(const cmdl_model *model, const canm_animation 
                                   float (*world)[12], float (*skin)[12]);
 
 /*
+ * Evaluates every bone's local transform at `frame` as separate components,
+ * for exporting to formats that animate translation, rotation and scale. Row
+ * i of `out` (bone_count rows) is: scale x, y, z; rotation quaternion x, y, z,
+ * w; translation x, y, z. The rotation is the same as the one pose_evaluate
+ * uses (Euler angles are converted, quaternion tracks used as evaluated), but
+ * the quaternion's sign is not made continuous between frames. `anim`
+ * may be NULL for the bind pose. `bindings` may be NULL or come from pose_bind
+ * (then `anim` must not be NULL); `frame` is mapped with pose_wrap_frame.
+ */
+rom3ds_result pose_local_transforms(const cmdl_model *model, const canm_animation *anim,
+                                    const int32_t *bindings, float frame, float (*out)[10]);
+
+/*
+ * Finds the bones a vertex is bound to: up to four entries of `bones`
+ * (skeleton bone indices, already mapped through the submesh's bone table) with
+ * their `weights` as stored (not normalized; zero weights are left out). Rigid
+ * vertices have one bone at weight 1. Returns the number of entries, 0 if the
+ * vertex is not skinned (no skinning, or no bone indices) and -1 if it names a
+ * bone table entry or bone (below `bone_count`) that does not exist.
+ */
+int pose_vertex_influences(const cmdl_submesh *submesh, const cmdl_vertex_buffer *buffers,
+                           uint32_t buffer_count, uint32_t vertex, uint32_t bone_count,
+                           uint32_t bones[4], float weights[4]);
+
+/*
  * Skins one vertex. `buffers` are the vertex buffers of the shape and
  * `submesh` the submesh the vertex is drawn with; `skin` holds the skinning
  * matrices from pose_evaluate, `skin_count` of them. The decoded position

@@ -60,19 +60,25 @@ static int find_element(const canm_animation *anim, const char *name, uint32_t *
     return 0;
 }
 
-/* `element_index` is the bone's element in `anim`, or -1 for none. */
-static void local_matrix(const cmdl_bone *bone, const canm_animation *anim,
-                         int32_t element_index, float frame, float out[12])
+/*
+ * The bone's local scale, translation and rotation at `frame`; the rotation is
+ * the quaternion if `*have_quaternion` is set, the Euler angles otherwise.
+ * `element_index` is the bone's element in `anim`, or -1 for none.
+ */
+static void local_components(const cmdl_bone *bone, const canm_animation *anim,
+                             int32_t element_index, float frame, float scale[3],
+                             float angles[3], float translation[3], float quaternion[4],
+                             int *have_quaternion)
 {
-    float scale[3], angles[3], translation[3], rotation[9], v;
+    float v;
     canm_element element;
     uint32_t index = (uint32_t)element_index, i;
-    int have_quaternion = 0;
-    float quaternion[4];
 
-    memcpy(scale, bone->scale, sizeof scale);
-    memcpy(angles, bone->rotation, sizeof angles);
-    memcpy(translation, bone->translation, sizeof translation);
+    *have_quaternion = 0;
+
+    memcpy(scale, bone->scale, 3 * sizeof *scale);
+    memcpy(angles, bone->rotation, 3 * sizeof *angles);
+    memcpy(translation, bone->translation, 3 * sizeof *translation);
 
     if (anim && element_index >= 0 && canm_get_element(anim, index, &element) == ROM3DS_OK) {
         if (element.primitive == CANM_TRANSFORM) {
@@ -92,16 +98,38 @@ static void local_matrix(const cmdl_bone *bone, const canm_animation *anim,
             canm_quat_transform q;
             float t[4];
             if (canm_get_quat_transform(anim, index, &q) == ROM3DS_OK) {
-                if (canm_eval_track(&q.scale, frame, t)) memcpy(scale, t, sizeof scale);
+                if (canm_eval_track(&q.scale, frame, t)) memcpy(scale, t, 3 * sizeof *scale);
                 if (canm_eval_track(&q.translation, frame, t))
-                    memcpy(translation, t, sizeof translation);
-                have_quaternion = canm_eval_track(&q.rotation, frame, quaternion);
+                    memcpy(translation, t, 3 * sizeof *translation);
+                *have_quaternion = canm_eval_track(&q.rotation, frame, quaternion);
             }
         }
     }
+}
+
+static void local_matrix(const cmdl_bone *bone, const canm_animation *anim,
+                         int32_t element_index, float frame, float out[12])
+{
+    float scale[3], angles[3], translation[3], quaternion[4], rotation[9];
+    int have_quaternion;
+
+    local_components(bone, anim, element_index, frame, scale, angles, translation, quaternion,
+                     &have_quaternion);
     if (have_quaternion) quaternion_matrix(quaternion, rotation);
     else euler_matrix(angles, rotation);
     compose(rotation, scale, translation, out);
+}
+
+static void euler_quaternion(const float angles[3], float q[4])
+{
+    float cx = cosf(angles[0] / 2), sx = sinf(angles[0] / 2);
+    float cy = cosf(angles[1] / 2), sy = sinf(angles[1] / 2);
+    float cz = cosf(angles[2] / 2), sz = sinf(angles[2] / 2);
+    /* Rz * Ry * Rx */
+    q[0] = sx * cy * cz - cx * sy * sz;
+    q[1] = cx * sy * cz + sx * cy * sz;
+    q[2] = cx * cy * sz - sx * sy * cz;
+    q[3] = cx * cy * cz + sx * sy * sz;
 }
 
 float pose_wrap_frame(const canm_animation *anim, float frame)
@@ -173,6 +201,34 @@ rom3ds_result pose_evaluate_bound(const cmdl_model *model, const canm_animation 
     return evaluate(model, anim, bindings, frame, world, skin);
 }
 
+rom3ds_result pose_local_transforms(const cmdl_model *model, const canm_animation *anim,
+                                    const int32_t *bindings, float frame, float (*out)[10])
+{
+    uint32_t i;
+
+    if (!model || !out || model->bone_count == 0 || (bindings && !anim))
+        return ROM3DS_INVALID_ARGUMENT;
+    frame = pose_wrap_frame(anim, frame);
+    for (i = 0; i < model->bone_count; ++i) {
+        cmdl_bone bone;
+        float angles[3], quaternion[4];
+        int32_t element = -1;
+        int have_quaternion;
+        rom3ds_result result = cmdl_get_bone(model, i, &bone);
+        if (result != ROM3DS_OK) return result;
+        if (anim) {
+            uint32_t found;
+            if (bindings) element = bindings[i];
+            else if (find_element(anim, bone.name, &found)) element = (int32_t)found;
+        }
+        local_components(&bone, anim, element, frame, out[i], angles, out[i] + 7, quaternion,
+                         &have_quaternion);
+        if (!have_quaternion) euler_quaternion(angles, quaternion);
+        memcpy(out[i] + 3, quaternion, sizeof quaternion);
+    }
+    return ROM3DS_OK;
+}
+
 static int find_attribute(const cmdl_vertex_buffer *buffers, uint32_t buffer_count,
                           uint32_t usage, const cmdl_vertex_buffer **buffer,
                           const cmdl_attribute **attribute)
@@ -204,6 +260,46 @@ static void transform_direction(const float *m, const float n[3], float out[3])
         out[r] = m[r * 4] * n[0] + m[r * 4 + 1] * n[1] + m[r * 4 + 2] * n[2];
 }
 
+int pose_vertex_influences(const cmdl_submesh *submesh, const cmdl_vertex_buffer *buffers,
+                           uint32_t buffer_count, uint32_t vertex, uint32_t bone_count,
+                           uint32_t bones[4], float weights[4])
+{
+    const cmdl_vertex_buffer *buffer;
+    const cmdl_attribute *attribute;
+    float indices[4] = {0, 0, 0, 0}, stored[4] = {0, 0, 0, 0};
+    uint32_t index_count, weight_count = 0, i;
+    int count = 0;
+
+    if (!submesh || !buffers || !bones || !weights) return -1;
+    if (submesh->skinning == CMDL_SKINNING_NONE ||
+        !find_attribute(buffers, buffer_count, CMDL_BONE_INDEX, &buffer, &attribute))
+        return 0;
+    if (!cmdl_read_attribute(buffer, attribute, vertex, indices)) return -1;
+    index_count = attribute->elements;
+    if (find_attribute(buffers, buffer_count, CMDL_BONE_WEIGHT, &buffer, &attribute) &&
+        cmdl_read_attribute(buffer, attribute, vertex, stored))
+        weight_count = attribute->elements;
+    if (submesh->skinning == CMDL_SKINNING_RIGID || weight_count == 0) {
+        memset(stored, 0, sizeof stored);
+        stored[0] = 1.0f;
+        index_count = 1;
+    }
+
+    for (i = 0; i < index_count && i < 4; ++i) {
+        uint32_t entry, bone;
+        if (stored[i] == 0.0f) continue;
+        if (!(indices[i] >= 0.0f) || indices[i] > 65535.0f) return -1;
+        entry = (uint32_t)(indices[i] + 0.5f);
+        if (entry >= submesh->bone_count) return -1;
+        bone = cmdl_submesh_bone(submesh, entry);
+        if (bone >= bone_count) return -1;
+        bones[count] = bone;
+        weights[count] = stored[i];
+        ++count;
+    }
+    return count;
+}
+
 int pose_skin_vertex(const cmdl_submesh *submesh, const cmdl_vertex_buffer *buffers,
                      uint32_t buffer_count, uint32_t vertex, const float position_offset[3],
                      const float (*skin)[12], uint32_t skin_count, float position[3],
@@ -211,10 +307,10 @@ int pose_skin_vertex(const cmdl_submesh *submesh, const cmdl_vertex_buffer *buff
 {
     const cmdl_vertex_buffer *buffer;
     const cmdl_attribute *attribute;
-    float p[4], n[4] = {0, 0, 0, 0}, indices[4] = {0, 0, 0, 0}, weights[4] = {0, 0, 0, 0};
+    float p[4], n[4] = {0, 0, 0, 0}, weights[4];
     float skinned_p[3] = {0, 0, 0}, skinned_n[3] = {0, 0, 0};
-    uint32_t index_count = 0, weight_count = 0, i;
-    int r;
+    uint32_t bones[4];
+    int count, i, r;
 
     if (position) memset(position, 0, 3 * sizeof *position);
     if (normal) memset(normal, 0, 3 * sizeof *normal);
@@ -228,31 +324,14 @@ int pose_skin_vertex(const cmdl_submesh *submesh, const cmdl_vertex_buffer *buff
     memcpy(position, p, 3 * sizeof *position);
     if (normal) memcpy(normal, n, 3 * sizeof *normal);
 
-    if (submesh->skinning == CMDL_SKINNING_NONE ||
-        !find_attribute(buffers, buffer_count, CMDL_BONE_INDEX, &buffer, &attribute) ||
-        !cmdl_read_attribute(buffer, attribute, vertex, indices))
-        return 1;
-    index_count = attribute->elements;
-    if (find_attribute(buffers, buffer_count, CMDL_BONE_WEIGHT, &buffer, &attribute) &&
-        cmdl_read_attribute(buffer, attribute, vertex, weights))
-        weight_count = attribute->elements;
-    if (submesh->skinning == CMDL_SKINNING_RIGID || weight_count == 0) {
-        memset(weights, 0, sizeof weights);
-        weights[0] = 1.0f;
-        index_count = 1;
-    }
-
-    for (i = 0; i < index_count && i < 4; ++i) {
+    count = pose_vertex_influences(submesh, buffers, buffer_count, vertex, skin_count, bones,
+                                   weights);
+    if (count <= 0) return count == 0;
+    if (!skin) return 0;
+    for (i = 0; i < count; ++i) {
         float tp[3], tn[3];
-        uint32_t entry, bone;
-        if (weights[i] == 0.0f) continue;
-        if (!(indices[i] >= 0.0f) || indices[i] > 65535.0f) return 0;
-        entry = (uint32_t)(indices[i] + 0.5f);
-        if (entry >= submesh->bone_count) return 0;
-        bone = cmdl_submesh_bone(submesh, entry);
-        if (!skin || bone >= skin_count) return 0;
-        transform_point(skin[bone], p, tp);
-        transform_direction(skin[bone], n, tn);
+        transform_point(skin[bones[i]], p, tp);
+        transform_direction(skin[bones[i]], n, tn);
         for (r = 0; r < 3; ++r) {
             skinned_p[r] += weights[i] * tp[r];
             skinned_n[r] += weights[i] * tn[r];

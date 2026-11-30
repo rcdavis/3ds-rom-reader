@@ -34,6 +34,7 @@ struct walk {
 };
 
 static unsigned long bind_ok, bind_total;
+static unsigned long local_ok, local_total;
 static unsigned long vertex_total, vertex_invalid, vertex_bind_ok;
 
 static void put32(unsigned char *p, uint32_t n)
@@ -225,6 +226,30 @@ static void check_skin(const cmdl_model *model, const float (*skin)[12], int bin
     }
 }
 
+/* Checks that the bind-pose scale and quaternion rebuild each bone's stored local matrix. */
+static void check_local(const cmdl_model *model)
+{
+    static float trs[MAX_BONES][10];
+    uint32_t i;
+
+    CHECK(pose_local_transforms(model, NULL, NULL, 0.0f, trs) == ROM3DS_OK);
+    for (i = 0; i < model->bone_count; ++i) {
+        cmdl_bone bone;
+        const float *t = trs[i];
+        float x = t[3], y = t[4], z = t[5], w = t[6];
+        float r[9] = {1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w),
+                      2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w),
+                      2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)};
+        int row, col, ok = 1;
+        CHECK(cmdl_get_bone(model, i, &bone) == ROM3DS_OK);
+        for (row = 0; row < 3; ++row)
+            for (col = 0; col < 3; ++col)
+                if (!close(r[row * 3 + col] * t[col], bone.local[row * 4 + col])) ok = 0;
+        ++local_total;
+        local_ok += (unsigned long)ok;
+    }
+}
+
 /* Poses a model; for the bind pose also counts skin matrices close to identity. */
 static void check_pose(const cmdl_model *model, const canm_animation *anim, float frame,
                        int bind)
@@ -302,6 +327,23 @@ static void test_pose(void)
         CHECK(pose_evaluate_bound(&model, &anim, NULL, 0.0f, bworld, NULL) ==
               ROM3DS_INVALID_ARGUMENT);
     }
+    {
+        float trs[2][10];
+        int32_t bindings[2];
+        CHECK(pose_local_transforms(&model, NULL, NULL, 0.0f, trs) == ROM3DS_OK);
+        CHECK(near(trs[1][0], 1.0f) && near(trs[1][5], 0.0f) && near(trs[1][6], 1.0f));
+        CHECK(near(trs[1][7], 0.0f) && near(trs[1][8], 2.0f) && near(trs[0][7], 5.0f));
+        CHECK(pose_local_transforms(&model, &anim, NULL, 3.0f, trs) == ROM3DS_OK);
+        /* 90 degrees about Z: the child from Euler angles, the root baked. */
+        CHECK(near(trs[0][5], 0.70710678f) && near(trs[0][6], 0.70710678f));
+        CHECK(near(trs[1][3], 0.0f) && near(trs[1][5], 0.70710678f) && near(trs[1][6], 0.70710678f));
+        CHECK(near(trs[1][7], 1.0f) && near(trs[1][8], 2.0f));
+        CHECK(pose_bind(&model, &anim, bindings) == ROM3DS_OK);
+        CHECK(pose_local_transforms(&model, &anim, bindings, 3.0f, trs) == ROM3DS_OK);
+        CHECK(near(trs[1][7], 1.0f));
+        CHECK(pose_local_transforms(&model, NULL, bindings, 3.0f, trs) == ROM3DS_INVALID_ARGUMENT);
+        CHECK(pose_local_transforms(&model, NULL, NULL, 0.0f, NULL) == ROM3DS_INVALID_ARGUMENT);
+    }
     CHECK(pose_evaluate(&model, NULL, 0.0f, NULL, NULL) == ROM3DS_INVALID_ARGUMENT);
     memset(&model, 0, sizeof model);
     CHECK(pose_evaluate(&model, NULL, 0.0f, world, NULL) == ROM3DS_INVALID_ARGUMENT);
@@ -358,7 +400,22 @@ static void test_skin(void)
     vertices[0][15] = 50;
     putf(vertices[1], 4.0f);
     vertices[1][12] = 7;
+    vertices[1][14] = 100;
 
+    {
+        uint32_t bones[4];
+        float weights[4];
+        CHECK(pose_vertex_influences(&submesh, buffers, 2, 0, 2, bones, weights) == 2);
+        CHECK(bones[0] == 1 && bones[1] == 0 && near(weights[0], 0.5f) && near(weights[1], 0.5f));
+        CHECK(pose_vertex_influences(&submesh, buffers, 2, 1, 2, bones, weights) == -1);
+        CHECK(pose_vertex_influences(&submesh, buffers, 2, 0, 1, bones, weights) == -1);
+        submesh.skinning = CMDL_SKINNING_RIGID;
+        CHECK(pose_vertex_influences(&submesh, buffers, 2, 0, 2, bones, weights) == 1);
+        CHECK(bones[0] == 1 && near(weights[0], 1.0f));
+        submesh.skinning = CMDL_SKINNING_NONE;
+        CHECK(pose_vertex_influences(&submesh, buffers, 2, 0, 2, bones, weights) == 0);
+        submesh.skinning = CMDL_SKINNING_SMOOTH;
+    }
     CHECK(pose_skin_vertex(&submesh, buffers, 2, 0, offset, skin, 2, p, n));
     /* Position (1, 2, 4): bone 1 gives (12, 2, 4), bone 0 gives (1, 2, 4). */
     CHECK(near(p[0], 6.5f) && near(p[1], 2.0f) && near(p[2], 4.0f));
@@ -414,6 +471,7 @@ static void scan_buffer(struct walk *w, const unsigned char *data, size_t size)
             CHECK(cmdl_open(data, size, i, &model) == ROM3DS_OK);
             if (!model.bone_count || model.bone_count > MAX_BONES) continue;
             check_pose(&model, NULL, 0.0f, 1);
+            check_local(&model);
             ++w->parsed;
             for (a = 0; a < info.counts[BCRES_SKELETAL_ANIMATIONS]; ++a) {
                 canm_animation anim;
@@ -464,6 +522,8 @@ int main(int argc, char **argv)
                w.parsed, w.animated, bind_ok, bind_total);
         printf("Skinned %lu referenced vertices, %lu unskinnable; %lu match the bind pose\n",
                vertex_total, vertex_invalid, vertex_bind_ok);
+        printf("Local transforms rebuilt for %lu of %lu bones\n", local_ok, local_total);
+        CHECK(local_ok * 100 >= local_total * 99);
         CHECK(w.parsed > 0 && bind_ok * 100 >= bind_total * 99);
         CHECK(vertex_invalid == 0 && vertex_bind_ok * 100 >= vertex_total * 98);
         rom3ds_close(w.rom);
