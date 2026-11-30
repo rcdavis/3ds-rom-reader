@@ -98,6 +98,17 @@ To list standalone textures instead:
 ./build/viewer-cli/3dsrom-viewer --textures "path/to/game.3ds"
 ```
 
+To parse each texture and print its dimensions, pixel format, mip level count,
+and internal name:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --texture-info "path/to/game.3ds"
+# /us/menu/mrcl/000.bctex 8x8 ETC1A4 mips=1 name=MrDynamic_01000
+```
+
+A texture that cannot be parsed is reported on stderr (and the log) without
+stopping the rest of the listing, and the viewer then exits nonzero.
+
 Texture listing matches `.bctex` filenames case-insensitively. It does not
 validate their contents, recognize other texture formats, or inspect archives
 for embedded textures.

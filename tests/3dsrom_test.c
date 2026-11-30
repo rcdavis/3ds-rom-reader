@@ -1,4 +1,5 @@
 #include "3dsrom.h"
+#include "bctex_fixture.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -111,6 +112,41 @@ static void texture_fixture(const char *path)
     CHECK(fclose(f) == 0);
 }
 
+static void write_at(FILE *f, long offset, const void *data, size_t length)
+{
+    CHECK(fseek(f, offset, SEEK_SET) == 0);
+    CHECK(fwrite(data, 1, length, f) == length);
+}
+
+/* The root directory holds one valid texture and one that is not a BCTEX. */
+static void texture_info_fixture(const char *path)
+{
+    unsigned char table[0x80] = {0}, bctex[BCTEX_FIXTURE_SIZE], value[8] = {0};
+    long level3 = 0x1400;
+    FILE *f;
+    fixture(path, 0, 0, 0);
+    bctex_fixture(bctex);
+    texture_entry(table, 0, 52, "good.bctex");
+    put32(table + 16, BCTEX_FIXTURE_SIZE);
+    texture_entry(table + 52, 0, UINT32_MAX, "bad.bctex");
+    put32(table + 52 + 8, BCTEX_FIXTURE_SIZE);
+    put32(table + 52 + 16, 5);
+    f = fopen(path, "r+b");
+    CHECK(f != NULL);
+    put32(value, sizeof(table));
+    write_at(f, level3 + 0x20, value, 4);
+    put32(value, 0x100);
+    write_at(f, level3 + 0x24, value, 4);
+    put32(value, 0);
+    write_at(f, level3 + 0x40 + 12, value, 4);
+    put32(value, UINT32_MAX);
+    write_at(f, level3 + 0x40 + 36, value, 4);
+    write_at(f, level3 + 0x80, table, sizeof(table));
+    write_at(f, level3 + 0x100, bctex, sizeof(bctex));
+    write_at(f, level3 + 0x100 + BCTEX_FIXTURE_SIZE, "hello", 5);
+    CHECK(fclose(f) == 0);
+}
+
 struct state { rom3ds_entry file; rom3ds_directory dir; int count; };
 static int collect(const rom3ds_entry *entry, void *user)
 {
@@ -168,6 +204,9 @@ int main(int argc, char **argv)
         n = snprintf(path_buffer, sizeof(path_buffer), "%s/cli-textures.3ds", argv[2]);
         CHECK(n > 0 && (size_t)n < sizeof(path_buffer));
         texture_fixture(path_buffer);
+        n = snprintf(path_buffer, sizeof(path_buffer), "%s/cli-texture-info.3ds", argv[2]);
+        CHECK(n > 0 && (size_t)n < sizeof(path_buffer));
+        texture_info_fixture(path_buffer);
         return 0;
     }
     if (argc == 2) {

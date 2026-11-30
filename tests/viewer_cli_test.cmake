@@ -30,6 +30,41 @@ if(NOT status STREQUAL "0" OR NOT output STREQUAL "/ROOT.BCTEX\n/sub/nested.bcte
     message(FATAL_ERROR "Unexpected texture listing: status=${status}, output=${output}, error=${error}")
 endif()
 check_log("${error}")
+execute_process(COMMAND "${VIEWER}" --texture-info "${work_dir}/cli-texture-info.3ds"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(status STREQUAL "0" OR NOT output STREQUAL "/good.bctex 8x8 ETC1A4 mips=1 name=Tex\n"
+   OR NOT error STREQUAL "/bad.bctex: invalid or truncated 3DS image\n")
+    message(FATAL_ERROR "Unexpected texture info: status=${status}, output=${output}, error=${error}")
+endif()
+check_log("${error}")
+execute_process(COMMAND "${VIEWER}" --texture-info "${work_dir}/cli-textures.3ds"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(status STREQUAL "0" OR NOT output STREQUAL "" OR NOT error MATCHES "ROOT.BCTEX")
+    message(FATAL_ERROR "Invalid textures were not all reported: ${output}, ${error}")
+endif()
+execute_process(COMMAND "${VIEWER}" --texture-info "${work_dir}/cli-valid.3ds"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT status STREQUAL "0" OR NOT output STREQUAL "" OR NOT error STREQUAL "")
+    message(FATAL_ERROR "Unexpected output without textures: ${output}, ${error}")
+endif()
+execute_process(COMMAND "${VIEWER}" --texture-info "${work_dir}/cli-corrupt.3ds"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status ERROR_VARIABLE error OUTPUT_QUIET)
+if(status STREQUAL "0" OR error STREQUAL "")
+    message(FATAL_ERROR "Texture info did not report corrupt input")
+endif()
+check_log("${error}")
+execute_process(COMMAND "${VIEWER}" --texture-info
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status ERROR_VARIABLE error)
+if(status STREQUAL "0" OR NOT error MATCHES "--texture-info")
+    message(FATAL_ERROR "Missing texture-info argument did not report usage")
+endif()
+check_log("${error}")
+
 execute_process(COMMAND "${VIEWER}" --textures "${work_dir}/cli-valid.3ds"
     WORKING_DIRECTORY "${work_dir}"
     RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
@@ -138,5 +173,5 @@ if(UNIX AND EXISTS "/dev/full")
 endif()
 file(REMOVE "${work_dir}/cli-valid.3ds" "${work_dir}/cli-encrypted.3ds"
     "${work_dir}/cli-corrupt.3ds" "${work_dir}/cli-cycle.3ds"
-    "${work_dir}/cli-textures.3ds"
+    "${work_dir}/cli-textures.3ds" "${work_dir}/cli-texture-info.3ds"
     "${work_dir}/3dsrom-viewer-error.log")
