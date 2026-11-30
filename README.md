@@ -115,6 +115,23 @@ decoded. Textures embedded in a container can be described with
 For local development, run `cmake -S . -B build`, `cmake --build build`, and
 `ctest --test-dir build --output-on-failure`.
 
+## BCSTM sound
+
+`3dsbcstm.h` parses the header of a `.bcstm` stream that has been read into
+memory:
+
+```c
+bcstm_info info;
+if (bcstm_parse(buffer, size, &info) == ROM3DS_OK)
+    printf("%s %u Hz, %u channel(s), %u frames\n",
+           bcstm_encoding_name(info.encoding), info.sample_rate,
+           info.channels, info.sample_count);
+```
+
+`info.data` points at the raw, still-encoded sample data inside `buffer`;
+audio is not decoded. Other sound formats (CSAR `.snd`, `.moflex`) are not
+supported.
+
 ## CLI viewer
 
 Build the project as above, then list all files in the application RomFS:
@@ -139,6 +156,15 @@ and internal name:
 
 A texture that cannot be parsed is reported on stderr (and the log) without
 stopping the rest of the listing, and the viewer then exits nonzero.
+
+To list `.bcstm` sound files, or parse each one and print its encoding, sample
+rate, channel count, frame count, and whether it loops:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --sounds "path/to/game.3ds"
+./build/viewer-cli/3dsrom-viewer --sound-info "path/to/game.3ds"
+# /us/sound/stream/MA01.bcstm DSP-ADPCM 32000Hz channels=2 frames=... loop=yes
+```
 
 To list the 3D models, the viewer searches every `.bcres` file, and every
 `.arc` and `.zrc` archive (including archives nested inside archives), for
