@@ -25,12 +25,13 @@
 #endif
 
 #define ERROR_LOG "3dsrom-viewer-error.log"
-#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --messages | --sound-archives | --fonts | --icons | --cgfx-textures | --mesh-info | --anim-info | --pose-info | --bcres-info [archive-path]] <unencrypted.3ds>\n"
+#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --messages | --sound-archives | --fonts | --icons | --cgfx-textures | --mesh-info | --anim-info | --pose-info | --bcres-info [archive-path]] <unencrypted.3ds>\n       %s --export-gltf <unencrypted.3ds> <bcres-path> <output.glb> [animation [frame]]\n"
 #define MAX_TEXTURE_SIZE (UINT64_C(256) << 20)
 #define MAX_CONTAINER_SIZE (UINT64_C(256) << 20)
 #define MAX_ARCHIVE_DEPTH 8
 
-static int log_is_input(const char *path)
+/* Returns 1 if both paths name the same file, 0 if not or one is missing, -1 on error. */
+static int same_file(const char *path, const char *other)
 {
 #ifdef _WIN32
     BY_HANDLE_FILE_INFORMATION input_info, log_info;
@@ -41,7 +42,7 @@ static int log_is_input(const char *path)
                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                         NULL, OPEN_EXISTING, 0, NULL);
     if (input == INVALID_HANDLE_VALUE) return 0;
-    log = CreateFileA(ERROR_LOG, FILE_READ_ATTRIBUTES,
+    log = CreateFileA(other, FILE_READ_ATTRIBUTES,
                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                       NULL, OPEN_EXISTING, 0, NULL);
     if (log == INVALID_HANDLE_VALUE) {
@@ -62,10 +63,15 @@ static int log_is_input(const char *path)
     return same;
 #else
     struct stat input_info, log_info;
-    if (stat(path, &input_info) != 0 || stat(ERROR_LOG, &log_info) != 0)
+    if (stat(path, &input_info) != 0 || stat(other, &log_info) != 0)
         return 0;
     return input_info.st_dev == log_info.st_dev && input_info.st_ino == log_info.st_ino;
 #endif
+}
+
+static int log_is_input(const char *path)
+{
+    return same_file(path, ERROR_LOG);
 }
 
 static void report_error(FILE *log, const char *format, ...)
@@ -108,6 +114,11 @@ struct listing {
     int mesh_info;
     int anim_info;
     int pose_info;
+    int export_gltf;
+    const char *export_path;
+    const char *export_animation;
+    float export_frame;
+    int exported;
     const char *filter;
     int matched;
     rom3ds *rom;
@@ -229,6 +240,7 @@ static int inside(const char *a, const char *b)
 /* Whether `label` can lead to, or contain, the requested bcres. */
 static int wanted(const struct listing *listing, const char *label)
 {
+    if (listing->exported) return 0;
     return !listing->filter || inside(label, listing->filter) ||
            inside(listing->filter, label);
 }
@@ -561,6 +573,307 @@ static rom3ds_result describe_poses(struct listing *listing, const char *label,
 }
 
 /* Prints every texture embedded in a CGFX container (.bcres or .bin). */
+struct membuf {
+    unsigned char *data;
+    size_t size, capacity;
+    int failed;
+};
+
+static void membuf_add(struct membuf *b, const void *data, size_t length)
+{
+    if (b->failed) return;
+    if (length > SIZE_MAX / 2 - b->size) {
+        b->failed = 1;
+        return;
+    }
+    if (b->size + length > b->capacity) {
+        size_t capacity = b->capacity ? b->capacity : 4096;
+        unsigned char *grown;
+        while (capacity < b->size + length) capacity *= 2;
+        grown = realloc(b->data, capacity);
+        if (!grown) {
+            b->failed = 1;
+            return;
+        }
+        b->data = grown;
+        b->capacity = capacity;
+    }
+    memcpy(b->data + b->size, data, length);
+    b->size += length;
+}
+
+static void membuf_printf(struct membuf *b, const char *format, ...)
+{
+    char text[512];
+    va_list args;
+    int n;
+
+    va_start(args, format);
+    n = vsnprintf(text, sizeof text, format, args);
+    va_end(args);
+    if (n < 0 || (size_t)n >= sizeof text) b->failed = 1;
+    else membuf_add(b, text, (size_t)n);
+}
+
+/* Adds `text` as the contents of a JSON string, replacing what would need escaping. */
+static void membuf_add_name(struct membuf *b, const char *text)
+{
+    for (; *text; ++text) {
+        char c = (unsigned char)*text < 0x20 || (unsigned char)*text >= 0x7f ||
+                 *text == '"' || *text == '\\' ? '_' : *text;
+        membuf_add(b, &c, 1);
+    }
+}
+
+static void put_le32(unsigned char *p, uint32_t n)
+{
+    p[0] = (unsigned char)n;
+    p[1] = (unsigned char)(n >> 8);
+    p[2] = (unsigned char)(n >> 16);
+    p[3] = (unsigned char)(n >> 24);
+}
+
+static void add_float(struct membuf *b, float value)
+{
+    unsigned char bytes[4];
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof bits);
+    put_le32(bytes, bits);
+    membuf_add(b, bytes, sizeof bytes);
+}
+
+/* Appends a float3 accessor over vertex data already added to `bin` at `offset`. */
+static void add_vec3_accessor(struct membuf *accessors, struct membuf *views, unsigned *view_count,
+                              size_t offset, uint32_t count, int with_bounds,
+                              const float min[3], const float max[3])
+{
+    membuf_printf(views, "%s{\"buffer\":0,\"byteOffset\":%lu,\"byteLength\":%lu,\"target\":34962}",
+                  *view_count ? "," : "", (unsigned long)offset, (unsigned long)count * 12);
+    membuf_printf(accessors, "%s{\"bufferView\":%u,\"componentType\":5126,\"count\":%lu,"
+                  "\"type\":\"VEC3\"", *view_count ? "," : "", *view_count,
+                  (unsigned long)count);
+    if (with_bounds)
+        membuf_printf(accessors, ",\"min\":[%.9g,%.9g,%.9g],\"max\":[%.9g,%.9g,%.9g]",
+                      min[0], min[1], min[2], max[0], max[1], max[2]);
+    membuf_add(accessors, "}", 1);
+    ++*view_count;
+}
+
+/*
+ * Writes the visible meshes of every model of a CGFX container to one binary
+ * glTF (.glb) file, posed at a frame of the named skeletal animation (or in the
+ * bind pose). The geometry is baked: no skeleton or animation is written, and
+ * model transforms, materials and texture coordinates are not either.
+ */
+static rom3ds_result export_gltf(struct listing *listing, const char *label,
+                                 const unsigned char *buffer, size_t size)
+{
+    static float no_skin[1][12];
+    struct membuf bin = {0}, json = {0}, accessors = {0}, views = {0}, meshes = {0},
+                  nodes = {0}, scene = {0};
+    unsigned view_count = 0, primitives = 0;
+    bcres_info info;
+    canm_animation anim;
+    int have_anim = 0;
+    FILE *f;
+    rom3ds_result result = bcres_parse(buffer, size, &info);
+    uint32_t i, m, j, a;
+
+    if (result != ROM3DS_OK || !info.counts[BCRES_MODELS] ||
+        (listing->filter && !inside(label, listing->filter)))
+        return result;
+    listing->matched = 1;
+    listing->exported = 1;
+    if (listing->export_animation) {
+        for (a = 0; a < info.counts[BCRES_SKELETAL_ANIMATIONS] && !have_anim; ++a) {
+            have_anim = canm_open(buffer, size, BCRES_SKELETAL_ANIMATIONS, a, &anim) ==
+                            ROM3DS_OK &&
+                        strcmp(anim.name, listing->export_animation) == 0;
+        }
+        if (!have_anim) {
+            report_error(listing->log, "%s: no skeletal animation named %s\n", label,
+                         listing->export_animation);
+            ++listing->failures;
+            return ROM3DS_OK;
+        }
+    }
+
+    for (i = 0; i < info.counts[BCRES_MODELS] && result == ROM3DS_OK; ++i) {
+        cmdl_model model;
+        float (*skin)[12] = no_skin;
+        float (*world)[12] = NULL;
+
+        result = cmdl_open(buffer, size, i, &model);
+        if (result != ROM3DS_OK) break;
+        if (model.bone_count) {
+            world = malloc((size_t)model.bone_count * 2 * sizeof *world);
+            if (!world) {
+                result = ROM3DS_OUT_OF_MEMORY;
+                break;
+            }
+            skin = world + model.bone_count;
+            result = pose_evaluate(&model, have_anim ? &anim : NULL, listing->export_frame,
+                                   world, skin);
+        }
+        for (m = 0; m < model.mesh_count && result == ROM3DS_OK; ++m) {
+            cmdl_mesh mesh;
+            cmdl_shape shape;
+            float (*positions)[3], (*normals)[3];
+
+            if (cmdl_get_mesh(&model, m, &mesh) != ROM3DS_OK || !mesh.visible ||
+                cmdl_get_shape(&model, mesh.shape_index, &shape) != ROM3DS_OK ||
+                !shape.vertex_count)
+                continue;
+            positions = malloc(((size_t)shape.vertex_count + 1) * 2 * sizeof *positions);
+            if (!positions) {
+                result = ROM3DS_OUT_OF_MEMORY;
+                break;
+            }
+            normals = positions + shape.vertex_count + 1;
+            for (j = 0; j < shape.submesh_count && result == ROM3DS_OK; ++j) {
+                cmdl_submesh submesh;
+                uint64_t index_count = 0;
+                float min[3] = {0, 0, 0}, max[3] = {0, 0, 0};
+                size_t position_offset, normal_offset, index_offset;
+                uint32_t k, v;
+                int c;
+
+                result = pose_skin_shape(&model, mesh.shape_index, j, (const float (*)[12])skin,
+                                         positions, normals, NULL);
+                if (result != ROM3DS_OK || cmdl_get_submesh(&model, mesh.shape_index, j,
+                                                            &submesh) != ROM3DS_OK)
+                    break;
+                for (k = 0; k < submesh.index_buffer_count; ++k) {
+                    cmdl_index_buffer indices;
+                    if (cmdl_get_index_buffer(&model, mesh.shape_index, j, k, &indices) ==
+                        ROM3DS_OK)
+                        index_count += indices.count / 3 * 3;
+                }
+                if (!index_count || index_count > UINT32_MAX / 4) continue;
+
+                for (v = 0; v < shape.vertex_count; ++v) {
+                    for (c = 0; c < 3; ++c) {
+                        if (positions[v][c] - positions[v][c] != 0.0f) positions[v][c] = 0.0f;
+                        if (normals[v][c] - normals[v][c] != 0.0f) normals[v][c] = 0.0f;
+                        if (v == 0 || positions[v][c] < min[c]) min[c] = positions[v][c];
+                        if (v == 0 || positions[v][c] > max[c]) max[c] = positions[v][c];
+                    }
+                }
+                position_offset = bin.size;
+                for (v = 0; v < shape.vertex_count; ++v)
+                    for (c = 0; c < 3; ++c) add_float(&bin, positions[v][c]);
+                normal_offset = bin.size;
+                for (v = 0; v < shape.vertex_count; ++v)
+                    for (c = 0; c < 3; ++c) add_float(&bin, normals[v][c]);
+                index_offset = bin.size;
+                for (k = 0; k < submesh.index_buffer_count; ++k) {
+                    cmdl_index_buffer indices;
+                    uint32_t t;
+                    unsigned char bytes[4];
+                    if (cmdl_get_index_buffer(&model, mesh.shape_index, j, k, &indices) !=
+                        ROM3DS_OK)
+                        continue;
+                    for (t = 0; t < indices.count / 3 * 3; ++t) {
+                        put_le32(bytes, cmdl_index(&indices, t));
+                        membuf_add(&bin, bytes, sizeof bytes);
+                    }
+                }
+
+                add_vec3_accessor(&accessors, &views, &view_count, position_offset,
+                                  shape.vertex_count, 1, min, max);
+                add_vec3_accessor(&accessors, &views, &view_count, normal_offset,
+                                  shape.vertex_count, 0, NULL, NULL);
+                membuf_printf(&views, ",{\"buffer\":0,\"byteOffset\":%lu,\"byteLength\":%lu,"
+                              "\"target\":34963}", (unsigned long)index_offset,
+                              (unsigned long)index_count * 4);
+                membuf_printf(&accessors, ",{\"bufferView\":%u,\"componentType\":5125,"
+                              "\"count\":%lu,\"type\":\"SCALAR\"}", view_count,
+                              (unsigned long)index_count);
+                ++view_count;
+
+                membuf_printf(&meshes, "%s{\"name\":\"", primitives ? "," : "");
+                membuf_add_name(&meshes, model.name);
+                membuf_add(&meshes, "_", 1);
+                membuf_add_name(&meshes, mesh.name);
+                membuf_printf(&meshes, "_%u\",\"primitives\":[{\"attributes\":{\"POSITION\":%u,"
+                              "\"NORMAL\":%u},\"indices\":%u,\"mode\":4}]}", j,
+                              view_count - 3, view_count - 2, view_count - 1);
+                membuf_printf(&nodes, "%s{\"mesh\":%u}", primitives ? "," : "", primitives);
+                membuf_printf(&scene, "%s%u", primitives ? "," : "", primitives);
+                ++primitives;
+            }
+            free(positions);
+        }
+        free(world);
+    }
+
+    if (result == ROM3DS_OK && !primitives) {
+        report_error(listing->log, "%s: no visible geometry to export\n", label);
+        ++listing->failures;
+    } else if (result == ROM3DS_OK && !(bin.failed | accessors.failed | views.failed |
+                                        meshes.failed | nodes.failed | scene.failed)) {
+        unsigned char header[20], chunk[8];
+        size_t json_padding, bin_padding;
+        static const unsigned char zeros[4] = {0, 0, 0, 0};
+
+        membuf_printf(&json, "{\"asset\":{\"version\":\"2.0\",\"generator\":\"3ds-rom-reader\"},"
+                      "\"scene\":0,\"scenes\":[{\"nodes\":[");
+        membuf_add(&json, scene.data, scene.size);
+        membuf_printf(&json, "]}],\"nodes\":[");
+        membuf_add(&json, nodes.data, nodes.size);
+        membuf_printf(&json, "],\"meshes\":[");
+        membuf_add(&json, meshes.data, meshes.size);
+        membuf_printf(&json, "],\"accessors\":[");
+        membuf_add(&json, accessors.data, accessors.size);
+        membuf_printf(&json, "],\"bufferViews\":[");
+        membuf_add(&json, views.data, views.size);
+        membuf_printf(&json, "],\"buffers\":[{\"byteLength\":%lu}]}", (unsigned long)bin.size);
+        json_padding = (4 - json.size % 4) % 4;
+        bin_padding = (4 - bin.size % 4) % 4;
+        if (json.failed || json.size + json_padding + bin.size + bin_padding > UINT32_MAX - 28) {
+            result = json.failed ? ROM3DS_OUT_OF_MEMORY : ROM3DS_INVALID_FORMAT;
+        } else {
+            f = fopen(listing->export_path, "wb");
+            if (!f) {
+                report_error(listing->log, "%s: %s\n", listing->export_path, strerror(errno));
+                ++listing->failures;
+            } else {
+                memcpy(header, "glTF", 4);
+                put_le32(header + 4, 2);
+                put_le32(header + 8, (uint32_t)(28 + json.size + json_padding + bin.size +
+                                                bin_padding));
+                put_le32(header + 12, (uint32_t)(json.size + json_padding));
+                memcpy(header + 16, "JSON", 4);
+                fwrite(header, 1, sizeof header, f);
+                fwrite(json.data, 1, json.size, f);
+                while (json_padding--) fputc(' ', f);
+                put_le32(chunk, (uint32_t)(bin.size + bin_padding));
+                memcpy(chunk + 4, "BIN", 4);
+                chunk[7] = 0;
+                fwrite(chunk, 1, sizeof chunk, f);
+                fwrite(bin.data, 1, bin.size, f);
+                fwrite(zeros, 1, bin_padding, f);
+                if (ferror(f) | (fclose(f) == EOF)) {
+                    report_error(listing->log, "%s: cannot write the file\n",
+                                 listing->export_path);
+                    ++listing->failures;
+                }
+            }
+        }
+    } else if (result == ROM3DS_OK) {
+        result = ROM3DS_OUT_OF_MEMORY;
+    }
+    free(bin.data);
+    free(json.data);
+    free(accessors.data);
+    free(views.data);
+    free(meshes.data);
+    free(nodes.data);
+    free(scene.data);
+    if (result != ROM3DS_OK && result != ROM3DS_INVALID_FORMAT) listing->error = result;
+    return result;
+}
+
 static rom3ds_result print_cgfx_textures(struct listing *listing, const char *label,
                                          const unsigned char *buffer, size_t size)
 {
@@ -764,6 +1077,8 @@ static void scan_models(struct listing *listing, const char *label,
         result = describe_meshes(listing, label, buffer, size);
     } else if (listing->anim_info) {
         result = describe_animations(listing, label, buffer, size);
+    } else if (listing->export_gltf) {
+        result = export_gltf(listing, label, buffer, size);
     } else if (listing->pose_info) {
         result = describe_poses(listing, label, buffer, size);
     } else if (listing->cgfx_textures) {
@@ -937,6 +1252,7 @@ int main(int argc, char **argv)
         strcmp(argv[1], "--mesh-info") != 0 &&
         strcmp(argv[1], "--anim-info") != 0 &&
         strcmp(argv[1], "--pose-info") != 0 &&
+        strcmp(argv[1], "--export-gltf") != 0 &&
         strcmp(argv[1], "--bcres-info") != 0) {
         rom_path = argv[1];
     } else if (argc == 3 && strcmp(argv[1], "--textures") == 0) {
@@ -989,6 +1305,19 @@ int main(int argc, char **argv)
         listing.pose_info = 1;
         rom_path = argv[2];
         if (argc == 4) listing.filter = argv[3];
+    } else if (argc >= 5 && argc <= 7 && strcmp(argv[1], "--export-gltf") == 0) {
+        listing.models = 1;
+        listing.export_gltf = 1;
+        rom_path = argv[2];
+        listing.filter = argv[3];
+        listing.export_path = argv[4];
+        if (argc >= 6) listing.export_animation = argv[5];
+        if (argc == 7) {
+            char *end;
+            listing.export_frame = strtof(argv[6], &end);
+            if (end == argv[6] || *end || listing.export_frame - listing.export_frame != 0.0f)
+                rom_path = NULL;
+        }
     } else if ((argc == 3 || argc == 4) && strcmp(argv[1], "--bcres-info") == 0) {
         listing.models = 1;
         listing.bcres_info = 1;
@@ -1010,11 +1339,19 @@ int main(int argc, char **argv)
         return 1;
     }
     if (argc == 2 && strcmp(argv[1], "--help") == 0) {
-        printf(USAGE, argv[0]);
+        printf(USAGE, argv[0], argv[0]);
         goto done;
     }
     if (!rom_path) {
-        report_error(log, USAGE, argv[0]);
+        report_error(log, USAGE, argv[0], argv[0]);
+        status = 1;
+        goto done;
+    }
+    if (listing.export_gltf && (same_file(listing.export_path, rom_path) != 0 ||
+                               same_file(listing.export_path, ERROR_LOG) != 0 ||
+                               strcmp(listing.export_path, ERROR_LOG) == 0)) {
+        report_error(log, "Cannot overwrite %s: it is the input image or the error log\n",
+                     listing.export_path);
         status = 1;
         goto done;
     }
