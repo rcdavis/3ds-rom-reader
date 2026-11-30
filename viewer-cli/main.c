@@ -1,5 +1,6 @@
 #include "3dsarc.h"
 #include "3dsbcres.h"
+#include "3dsbcstm.h"
 #include "3dsbctex.h"
 #include "3dsrom.h"
 
@@ -17,7 +18,7 @@
 #endif
 
 #define ERROR_LOG "3dsrom-viewer-error.log"
-#define USAGE "Usage: %s [--textures | --texture-info | --models | --bcres-info [archive-path]] <unencrypted.3ds>\n"
+#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --bcres-info [archive-path]] <unencrypted.3ds>\n"
 #define MAX_TEXTURE_SIZE (UINT64_C(256) << 20)
 #define MAX_CONTAINER_SIZE (UINT64_C(256) << 20)
 #define MAX_ARCHIVE_DEPTH 8
@@ -88,6 +89,8 @@ struct listing {
     rom3ds_result error;
     int textures_only;
     int texture_info;
+    int sounds_only;
+    int sound_info;
     int models;
     int bcres_info;
     const char *filter;
@@ -112,6 +115,11 @@ static int has_extension(const char *name, const char *expected)
 static int is_texture(const char *name)
 {
     return has_extension(name, ".bctex");
+}
+
+static int is_sound(const char *name)
+{
+    return has_extension(name, ".bcstm");
 }
 
 static void print_name(const char *name)
@@ -156,6 +164,43 @@ static int print_texture(struct listing *listing, const rom3ds_entry *entry,
     print_name(info.name);
     if (putchar('\n') == EOF) listing->error = ROM3DS_IO_ERROR;
     free(buffer);
+    return listing->error != ROM3DS_OK;
+}
+
+/* Returns nonzero only for errors that must stop the listing. */
+static int print_sound(struct listing *listing, const rom3ds_entry *entry,
+                       const char *path)
+{
+    unsigned char *buffer;
+    bcstm_info info;
+    rom3ds_result result;
+
+    if (entry->size > MAX_CONTAINER_SIZE) {
+        report_error(listing->log, "%s: sound is too large\n", path);
+        ++listing->failures;
+        return 0;
+    }
+    buffer = malloc(entry->size ? (size_t)entry->size : 1);
+    if (!buffer) {
+        listing->error = ROM3DS_OUT_OF_MEMORY;
+        return 1;
+    }
+    result = rom3ds_read(listing->rom, entry, 0, buffer, (size_t)entry->size);
+    if (result == ROM3DS_OK) result = bcstm_parse(buffer, (size_t)entry->size, &info);
+    free(buffer);
+    if (result == ROM3DS_INVALID_FORMAT) {
+        report_error(listing->log, "%s: %s\n", path, rom3ds_error_string(result));
+        ++listing->failures;
+        return 0;
+    }
+    if (result != ROM3DS_OK) {
+        listing->error = result;
+        return 1;
+    }
+    if (printf("%s %s %uHz channels=%u frames=%u loop=%s\n", path,
+               bcstm_encoding_name(info.encoding), info.sample_rate,
+               info.channels, info.sample_count, info.loops ? "yes" : "no") < 0)
+        listing->error = ROM3DS_IO_ERROR;
     return listing->error != ROM3DS_OK;
 }
 
@@ -403,15 +448,20 @@ static int list_entry(const rom3ds_entry *entry, void *user)
                 free(path);
                 return 1;
             }
-        } else if ((!listing->textures_only || is_texture(entry->name)) &&
-                   puts(path) == EOF) {
-            listing->error = ROM3DS_IO_ERROR;
+        } else if (listing->sound_info) {
+            if (is_sound(entry->name) && print_sound(listing, entry, path)) {
+                free(path);
+                return 1;
+            }
+        } else if ((!listing->textures_only && !listing->sounds_only) ||
+                   (listing->textures_only && is_texture(entry->name)) ||
+                   (listing->sounds_only && is_sound(entry->name))) {
+            if (puts(path) == EOF) listing->error = ROM3DS_IO_ERROR;
         }
         free(path);
     }
     return listing->error != ROM3DS_OK;
 }
-
 int main(int argc, char **argv)
 {
     rom3ds *rom;
@@ -426,6 +476,8 @@ int main(int argc, char **argv)
         strcmp(argv[1], "--textures") != 0 &&
         strcmp(argv[1], "--texture-info") != 0 &&
         strcmp(argv[1], "--models") != 0 &&
+        strcmp(argv[1], "--sounds") != 0 &&
+        strcmp(argv[1], "--sound-info") != 0 &&
         strcmp(argv[1], "--bcres-info") != 0) {
         rom_path = argv[1];
     } else if (argc == 3 && strcmp(argv[1], "--textures") == 0) {
@@ -433,6 +485,12 @@ int main(int argc, char **argv)
         rom_path = argv[2];
     } else if (argc == 3 && strcmp(argv[1], "--texture-info") == 0) {
         listing.texture_info = 1;
+        rom_path = argv[2];
+    } else if (argc == 3 && strcmp(argv[1], "--sounds") == 0) {
+        listing.sounds_only = 1;
+        rom_path = argv[2];
+    } else if (argc == 3 && strcmp(argv[1], "--sound-info") == 0) {
+        listing.sound_info = 1;
         rom_path = argv[2];
     } else if (argc == 3 && strcmp(argv[1], "--models") == 0) {
         listing.models = 1;
