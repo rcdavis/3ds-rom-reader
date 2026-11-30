@@ -480,3 +480,137 @@ int canm_track_value(const canm_track *track, uint32_t index, float out[4])
         out[i] = i < track->components ? f32(e + i * 4) : 0.0f;
     return 1;
 }
+
+#define FRAME_LIMIT 1e9f
+
+/*
+ * Maps `frame` into [start, end] according to the repeat mode that applies.
+ * `cycles` receives the whole cycles skipped for relative repeat, else 0.
+ */
+static float wrap_frame(float start, float end, canm_loop pre, canm_loop post,
+                        float frame, float *cycles)
+{
+    float range = end - start, t, c;
+    long long whole;
+    canm_loop mode;
+
+    *cycles = 0;
+    if (!is_finite(frame)) return start;
+    if (frame > FRAME_LIMIT) frame = FRAME_LIMIT;
+    if (frame < -FRAME_LIMIT) frame = -FRAME_LIMIT;
+    if (!(range > 0)) return start;
+    mode = frame < start ? pre : frame > end ? post : CANM_LOOP_NONE;
+    if (mode == CANM_LOOP_NONE) return frame < start ? start : frame > end ? end : frame;
+    whole = (long long)((frame - start) / range);
+    c = (float)whole;
+    if (c * range > frame - start) { c -= 1; --whole; }
+    t = frame - start - c * range;
+    if (t < 0) t = 0;
+    if (t > range) t = range;
+    if (mode == CANM_LOOP_MIRRORED_REPEAT && (whole & 1)) t = range - t;
+    if (mode == CANM_LOOP_RELATIVE_REPEAT) *cycles = c;
+    return start + t;
+}
+
+int canm_eval_curve(const canm_curve *c, float frame, float *out)
+{
+    canm_key k0, k1;
+    uint32_t lo, hi;
+    float f, cycles, dt, t, v;
+
+    if (!c || !out || c->kind == CANM_CURVE_ABSENT) return 0;
+    if (c->kind == CANM_CURVE_CONSTANT) {
+        *out = c->value;
+        return 1;
+    }
+    if (!c->key_count) {
+        *out = 0;
+        return 1;
+    }
+    f = wrap_frame(c->start_frame, c->end_frame, c->pre_repeat, c->post_repeat,
+                   frame, &cycles);
+
+    canm_get_key(c, 0, &k0);
+    canm_get_key(c, c->key_count - 1, &k1);
+    if (cycles != 0) cycles *= k1.value - k0.value;
+    if (f <= k0.frame || c->key_count == 1) {
+        *out = k0.value + cycles;
+        return 1;
+    }
+    if (f >= k1.frame) {
+        *out = k1.value + cycles;
+        return 1;
+    }
+
+    /* Invariant: key lo is at or before f, key hi after it. */
+    lo = 0;
+    hi = c->key_count - 1;
+    while (hi - lo > 1) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        canm_get_key(c, mid, &k0);
+        if (k0.frame <= f) lo = mid; else hi = mid;
+    }
+    canm_get_key(c, lo, &k0);
+    canm_get_key(c, hi, &k1);
+    dt = k1.frame - k0.frame;
+    if (!(dt > 0)) {
+        *out = k0.value + cycles;
+        return 1;
+    }
+    t = (f - k0.frame) / dt;
+
+    if (c->format == CANM_KEYS_STEP_LINEAR64 || c->format == CANM_KEYS_STEP_LINEAR32) {
+        v = c->linear ? k0.value + (k1.value - k0.value) * t : k0.value;
+    } else {
+        float t2 = t * t, t3 = t2 * t;
+        v = (2 * t3 - 3 * t2 + 1) * k0.value +
+            (t3 - 2 * t2 + t) * dt * k0.out_slope +
+            (-2 * t3 + 3 * t2) * k1.value +
+            (t3 - t2) * dt * k1.in_slope;
+    }
+    *out = v + cycles;
+    return 1;
+}
+
+int canm_eval_boolean(const canm_boolean_track *t, float frame)
+{
+    float cycles, f;
+    uint32_t index;
+
+    if (!t || !t->count) return 0;
+    f = wrap_frame(t->start_frame, t->end_frame, t->pre_repeat, t->post_repeat,
+                   frame, &cycles) - t->start_frame;
+    index = f > 0 ? (uint32_t)f : 0;
+    if (index >= t->count) index = t->count - 1;
+    return canm_boolean_value(t, index);
+}
+
+int canm_eval_track(const canm_track *t, float frame, float out[4])
+{
+    float a[4], b[4], f, w, len = 0;
+    uint32_t i, index;
+
+    if (!t || !out || !t->exists || !t->count) return 0;
+    if (t->count == 1 || !(frame > t->start_frame)) {
+        return canm_track_value(t, 0, out);
+    }
+    f = (frame < t->end_frame ? frame : t->end_frame) - t->start_frame;
+    index = (uint32_t)f;
+    if (index >= t->count - 1) return canm_track_value(t, t->count - 1, out);
+    w = f - (float)index;
+    canm_track_value(t, index, a);
+    canm_track_value(t, index + 1, b);
+    for (i = 0; i < 4; ++i) {
+        out[i] = a[i] + (b[i] - a[i]) * w;
+        len += out[i] * out[i];
+    }
+    if (t->components == 4 && len > 0) {
+        float inv = 1.0f;
+        /* Newton steps for 1/sqrt(len), avoiding libm. */
+        float y = len > 1 ? 1.0f / len : 1.0f;
+        for (i = 0; i < 8; ++i) y = y * (1.5f - 0.5f * len * y * y);
+        inv = y;
+        for (i = 0; i < 4; ++i) out[i] *= inv;
+    }
+    return 1;
+}

@@ -176,6 +176,7 @@ static void read_element(const canm_animation *anim, uint32_t index)
             for (key = 0; key < c.key_count; ++key) {
                 canm_key k;
                 CHECK(canm_get_key(&c, key, &k));
+                CHECK(canm_eval_curve(&c, k.frame + 0.37f, &k.value) && k.value - k.value == 0.0f);
             }
         }
     }
@@ -184,6 +185,49 @@ static void read_element(const canm_animation *anim, uint32_t index)
 static int near(float a, float b)
 {
     return a - b < 1e-6f && b - a < 1e-6f;
+}
+
+static void test_eval(void)
+{
+    static unsigned char b[FIXTURE_SIZE];
+    canm_animation anim;
+    canm_curve c;
+    canm_boolean_track t;
+    canm_quat_transform q;
+    float v, r[4];
+
+    fixture(b);
+    CHECK(canm_open(b, sizeof b, BCRES_SKELETAL_ANIMATIONS, 0, &anim) == ROM3DS_OK);
+    CHECK(canm_get_curve(&anim, 0, CANM_SCALE_X, &c) == ROM3DS_OK);
+    CHECK(canm_eval_curve(&c, 99.0f, &v) && near(v, 1.0f));
+    CHECK(canm_get_curve(&anim, 0, CANM_ROTATION_Y, &c) == ROM3DS_OK);
+    v = 7.0f;
+    CHECK(!canm_eval_curve(&c, 0.0f, &v) && near(v, 7.0f));
+
+    /* Keys: (0, 60), (1, 110), (2, 160) with slopes 1, -1 (in) and 0.25. */
+    CHECK(canm_get_curve(&anim, 0, CANM_TRANSLATION_Z, &c) == ROM3DS_OK);
+    CHECK(canm_eval_curve(&c, 0.0f, &v) && near(v, 60.0f));
+    CHECK(canm_eval_curve(&c, 2.0f, &v) && near(v, 160.0f));
+    CHECK(canm_eval_curve(&c, 1.0f, &v) && near(v, 110.0f));
+    CHECK(canm_eval_curve(&c, 0.5f, &v) && v > 60.0f && v < 110.0f);
+    /* The group range is 0..4. Mirrored after the end: frame 5 maps to 3 and
+       frame 9 (an even cycle) to 1. Repeat before the start: -1 wraps to 3. */
+    CHECK(canm_eval_curve(&c, 3.0f, &v) && near(v, 160.0f));
+    CHECK(canm_eval_curve(&c, 5.0f, &v) && near(v, 160.0f));
+    CHECK(canm_eval_curve(&c, 9.0f, &v) && near(v, 110.0f));
+    CHECK(canm_eval_curve(&c, 8.0f, &v) && near(v, 60.0f));
+    CHECK(canm_eval_curve(&c, -1.0f, &v) && near(v, 160.0f));
+    CHECK(!canm_eval_curve(NULL, 0.0f, &v));
+
+    CHECK(canm_get_boolean(&anim, 1, &t) == ROM3DS_OK);
+    CHECK(canm_eval_boolean(&t, 0.0f) && !canm_eval_boolean(&t, 1.5f) &&
+          canm_eval_boolean(&t, 2.9f) && canm_eval_boolean(&t, 9.0f));
+
+    CHECK(canm_get_quat_transform(&anim, 2, &q) == ROM3DS_OK);
+    CHECK(canm_eval_track(&q.rotation, 0.0f, r) && near(r[3], 1.0f));
+    CHECK(canm_eval_track(&q.rotation, 0.5f, r) && r[3] > 0.0f);
+    CHECK(canm_eval_track(&q.scale, 9.0f, r) && near(r[1], 2.0f));
+    CHECK(!canm_eval_track(&q.translation, 0.0f, r));
 }
 
 static void test_fixture(void)
@@ -371,6 +415,7 @@ int main(int argc, char **argv)
         return 0;
     }
     test_fixture();
+    test_eval();
     test_corruption();
     return 0;
 }

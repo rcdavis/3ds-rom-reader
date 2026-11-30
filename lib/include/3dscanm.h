@@ -189,6 +189,25 @@ rom3ds_result canm_get_quat_transform(const canm_animation *anim, uint32_t eleme
  */
 int canm_track_value(const canm_track *track, uint32_t index, float out[4]);
 
+/*
+ * Samples a curve at `frame`, applying its pre/post repeat modes outside
+ * [start_frame, end_frame]. Constant curves give their value, keyed curves are
+ * interpolated (Hermite for the Hermite key formats; for the step/linear
+ * formats linear if the curve's linear flag is set, else stepped). Returns 0
+ * and leaves `out` untouched for an absent curve, so the caller can use its
+ * default.
+ */
+int canm_eval_curve(const canm_curve *curve, float frame, float *out);
+
+/* Samples a boolean track; frames outside it follow its repeat modes. */
+int canm_eval_boolean(const canm_boolean_track *track, float frame);
+
+/*
+ * Samples a baked track into out[0..3], linearly interpolating between
+ * frames (rotations are renormalized). Returns 0 if the track does not exist.
+ */
+int canm_eval_track(const canm_track *track, float frame, float out[4]);
+
 #ifdef __cplusplus
 }
 #endif

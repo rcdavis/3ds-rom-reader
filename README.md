@@ -252,8 +252,15 @@ Each component of a float, vector, RGBA or transform element is absent,
 constant or a keyed curve (all eight key encodings are decoded; value and
 frame scaling is applied, Hermite slopes are returned as stored). Boolean
 tracks (`canm_get_boolean`) and baked quaternion transforms
-(`canm_get_quat_transform`) are supported too. Curves are not evaluated, and
-the contents of integer, texture and matrix-transform elements are not decoded.
+(`canm_get_quat_transform`) are supported too. The contents of integer,
+texture and matrix-transform elements are not decoded.
+
+`canm_eval_curve`, `canm_eval_boolean` and `canm_eval_track` sample a curve,
+boolean track or baked quaternion track at any frame, applying the pre/post
+repeat modes (none, repeat, mirrored, relative). Hermite keys are interpolated
+with their stored slopes (value per frame, which fit the ROM data without
+further scaling); step/linear keys step unless the curve's linear flag is set.
+Absent curves report that so callers can use the bind pose.
 
 ## CLI viewer
 
