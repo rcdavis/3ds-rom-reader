@@ -184,6 +184,21 @@ static void check_pose(const cmdl_model *model, const canm_animation *anim, floa
     }
 }
 
+static void test_wrap(void)
+{
+    canm_animation a;
+
+    memset(&a, 0, sizeof a);
+    a.frame_count = 10.0f;
+    a.loop_mode = 0;
+    CHECK(near(pose_wrap_frame(&a, -2.0f), 0.0f) && near(pose_wrap_frame(&a, 4.0f), 4.0f));
+    CHECK(near(pose_wrap_frame(&a, 15.0f), 10.0f));
+    a.loop_mode = 1;
+    CHECK(near(pose_wrap_frame(&a, 25.0f), 5.0f) && near(pose_wrap_frame(&a, -2.0f), 8.0f));
+    a.frame_count = 0.0f;
+    CHECK(near(pose_wrap_frame(&a, 25.0f), 25.0f) && near(pose_wrap_frame(NULL, 7.0f), 7.0f));
+}
+
 static void test_pose(void)
 {
     static unsigned char b[FIXTURE_SIZE];
@@ -301,5 +316,6 @@ int main(int argc, char **argv)
         return 0;
     }
     test_pose();
+    test_wrap();
     return 0;
 }

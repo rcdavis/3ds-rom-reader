@@ -279,8 +279,9 @@ row-major 3x4 matrices, each the parent's world matrix times the local one;
 `skin` is `world` times the bone's inverse bind matrix. On the reference ROM
 this composition reproduces the stored inverse bind matrices for 99.8% of
 bones (the rest have zero scale). The model's declared scaling rule is
-ignored, since it does not match the data. The frame is passed to the curves
-as is; the animation's own loop mode is not applied.
+ignored, since it does not match the data. The frame is first mapped onto the
+animation's range with `pose_wrap_frame` (clamped if the animation plays once,
+wrapped if it loops), so a running time can be passed directly.
 
 ## CLI viewer
 

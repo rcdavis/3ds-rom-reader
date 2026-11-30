@@ -103,11 +103,23 @@ static void local_matrix(const cmdl_bone *bone, const canm_animation *anim, floa
     compose(rotation, scale, translation, out);
 }
 
+float pose_wrap_frame(const canm_animation *anim, float frame)
+{
+    float count;
+
+    if (!anim || !(anim->frame_count > 0.0f) || frame - frame != 0.0f) return frame;
+    count = anim->frame_count;
+    if (anim->loop_mode == 0) return frame < 0.0f ? 0.0f : frame > count ? count : frame;
+    frame = fmodf(frame, count);
+    return frame < 0.0f ? frame + count : frame;
+}
+
 rom3ds_result pose_evaluate(const cmdl_model *model, const canm_animation *anim,
                             float frame, float (*world)[12], float (*skin)[12])
 {
     uint32_t i;
 
+    frame = pose_wrap_frame(anim, frame);
     if (!model || !world || model->bone_count == 0) return ROM3DS_INVALID_ARGUMENT;
     for (i = 0; i < model->bone_count; ++i) {
         cmdl_bone bone;

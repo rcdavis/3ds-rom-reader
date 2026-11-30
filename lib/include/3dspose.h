@@ -9,6 +9,14 @@ extern "C" {
 #endif
 
 /*
+ * Maps a running time onto the animation's own range: an animation that
+ * plays once is clamped to [0, frame_count], a looping one wraps into
+ * [0, frame_count). Returns `frame` unchanged if `anim` is NULL, has no frame
+ * count, or `frame` is not finite.
+ */
+float pose_wrap_frame(const canm_animation *anim, float frame);
+
+/*
  * Evaluates the skeleton of `model` at `frame` of a skeletal animation.
  *
  * Each bone starts from its bind-pose scale, rotation (Euler, radians,
@@ -24,6 +32,8 @@ extern "C" {
  * rule the model declares. `skin`, if not NULL, receives the world matrix
  * times the bone's inverse bind matrix, which maps bind-pose vertices to the
  * posed ones.
+ *
+ * `frame` is first mapped with pose_wrap_frame, so it may be a running time.
  *
  * Bones are matched to elements by name, so this takes time proportional to
  * bone_count * element_count. Returns ROM3DS_INVALID_ARGUMENT if the model
