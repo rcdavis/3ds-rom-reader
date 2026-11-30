@@ -132,6 +132,74 @@ if (bcstm_parse(buffer, size, &info) == ROM3DS_OK)
 audio is not decoded. Other sound formats (CSAR `.snd`, `.moflex`) are not
 supported.
 
+## MSBT messages
+
+`3dsmsbt.h` parses the game's `msg_*.bin` text files (`MsgStdBn`). They are
+found inside archives, so extract one first (see "Archives and models").
+
+```c
+msbt_info info;
+if (msbt_parse(buffer, size, &info) == ROM3DS_OK) {
+    char text[256];
+    msbt_message(&info, 0, text, sizeof(text), NULL);  /* UTF-8 */
+    msbt_labels(&info, on_label, NULL);                /* label -> index */
+}
+```
+
+Control tags are written as `{group.type}` and their parameters are dropped.
+
+## CSAR sound archives
+
+`3dscsar.h` parses a `.snd` sound archive (`CSAR`) read into memory:
+
+```c
+csar_info info;
+if (csar_parse(buffer, size, &info) == ROM3DS_OK)
+    csar_list_files(&info, on_file, NULL);
+```
+
+`csar_info` reports how many sounds, banks, wave archives, sets, groups,
+players and files the archive declares. `csar_list_files` reports each file as
+either embedded (`data`/`size` point inside `buffer`; it is itself a sound
+format such as CWSD, CWAR, CSEQ or CBNK) or external (`path` names a file such
+as a streamed `.bcstm`). Sound names (the STRG block) are not read; none of the
+archives in the game carry one.
+
+## CFNT fonts
+
+`3dscfnt.h` parses a `.bcfnt` bitmap font (`CFNT`) read into memory:
+
+```c
+cfnt_info info;
+uint32_t glyph;
+cfnt_width width;
+if (cfnt_parse(buffer, size, &info) == ROM3DS_OK &&
+    cfnt_glyph_index(&info, 'A', &glyph) && cfnt_glyph_width(&info, glyph, &width))
+    printf("A: glyph %u, %u wide\n", glyph, width.character);
+```
+
+`cfnt_info` describes the font and its glyph sheets (`sheets` is the raw,
+undecoded pixel data in the format `sheet_format`). All width (CWDH) and
+character map (CMAP) blocks are validated up front, so the two lookup functions
+cannot read out of bounds. Version 4 (`FFNT`) and the system font's `CFNU`
+variant are not supported.
+
+## SMDH icons and titles
+
+`3dssmdh.h` parses an `SMDH` block (the app icon and titles) read into memory:
+
+```c
+smdh_info info;
+unsigned char rgba[SMDH_LARGE_ICON_SIZE * SMDH_LARGE_ICON_SIZE * 4];
+if (smdh_parse(buffer, size, &info) == ROM3DS_OK) {
+    puts(info.titles[SMDH_ENGLISH].long_title);
+    smdh_icon_rgba(info.large_icon, SMDH_LARGE_ICON_SIZE, rgba);
+}
+```
+
+Titles of all 16 language slots are converted to UTF-8. `small_icon` (24x24) and
+`large_icon` (48x48) are raw tiled RGB565; `smdh_icon_rgba` decodes them.
+
 ## CLI viewer
 
 Build the project as above, then list all files in the application RomFS:
@@ -164,6 +232,42 @@ rate, channel count, frame count, and whether it loops:
 ./build/viewer-cli/3dsrom-viewer --sounds "path/to/game.3ds"
 ./build/viewer-cli/3dsrom-viewer --sound-info "path/to/game.3ds"
 # /us/sound/stream/MA01.bcstm DSP-ADPCM 32000Hz channels=2 frames=... loop=yes
+```
+
+To print every message, the viewer searches the archives for `MsgStdBn` files
+and prints `file-label message-label<TAB>text`, with newlines shown as `\n`:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --messages "path/to/game.3ds"
+# /us/0.arc!resident/03.bin Cps_001	Dash ch. shot
+```
+
+To summarize every `.snd` sound archive found inside the archives:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --sound-archives "path/to/game.3ds"
+# /us/0.arc!resident/00.snd sounds=204 banks=0 ... files=204 embedded=0 external=204
+```
+
+To describe each `CFNT` font found inside the archives:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --fonts "path/to/game.3ds"
+# /us/stage/a2700.zrc!stage/bin.arc/bin/fnt.bin height=30 cell=24x27 sheets=14 128x32 A4 glyphs=67
+```
+
+To show the English title and publisher of each `SMDH` block found inside the
+archives:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --icons "path/to/game.3ds"
+```
+
+To list the textures embedded in CGFX containers (`.bcres` files and the `.bin`
+files inside archives), one `label#index` line each:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --cgfx-textures "path/to/game.3ds"
 ```
 
 To list the 3D models, the viewer searches every `.bcres` file, and every

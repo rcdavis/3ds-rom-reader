@@ -1,6 +1,10 @@
 #include "3dsarc.h"
 #include "3dsbcres.h"
 #include "3dsbcstm.h"
+#include "3dscfnt.h"
+#include "3dscsar.h"
+#include "3dssmdh.h"
+#include "3dsmsbt.h"
 #include "3dsbctex.h"
 #include "3dsrom.h"
 
@@ -18,7 +22,7 @@
 #endif
 
 #define ERROR_LOG "3dsrom-viewer-error.log"
-#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --bcres-info [archive-path]] <unencrypted.3ds>\n"
+#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --messages | --sound-archives | --fonts | --icons | --cgfx-textures | --bcres-info [archive-path]] <unencrypted.3ds>\n"
 #define MAX_TEXTURE_SIZE (UINT64_C(256) << 20)
 #define MAX_CONTAINER_SIZE (UINT64_C(256) << 20)
 #define MAX_ARCHIVE_DEPTH 8
@@ -93,6 +97,11 @@ struct listing {
     int sound_info;
     int models;
     int bcres_info;
+    int messages;
+    int csar;
+    int fonts;
+    int icons;
+    int cgfx_textures;
     const char *filter;
     int matched;
     rom3ds *rom;
@@ -262,6 +271,135 @@ static rom3ds_result describe_bcres(struct listing *listing, const char *label,
     return result;
 }
 
+/* Prints every texture embedded in a CGFX container (.bcres or .bin). */
+static rom3ds_result print_cgfx_textures(struct listing *listing, const char *label,
+                                         const unsigned char *buffer, size_t size)
+{
+    bcres_info counts;
+    bctex_info info;
+    uint32_t i;
+    rom3ds_result result = bcres_parse(buffer, size, &counts);
+
+    for (i = 0; result == ROM3DS_OK && i < counts.counts[BCRES_TEXTURES] &&
+                listing->error == ROM3DS_OK; ++i) {
+        result = bctex_parse_index(buffer, size, i, &info);
+        if (result != ROM3DS_OK) break;
+        printf("%s#%u %ux%u %s mips=%u name=", label, i, info.width, info.height,
+               bctex_format_name(info.format), info.mip_levels);
+        print_name(info.name);
+        if (putchar('\n') == EOF) listing->error = ROM3DS_IO_ERROR;
+    }
+    return result;
+}
+
+static void print_text(const char *text)
+{
+    for (; *text; ++text) {
+        if (*text == '\n') fputs("\\n", stdout);
+        else putchar((unsigned char)*text < 0x20 || *text == 0x7f ? '?' : *text);
+    }
+}
+
+struct message_print {
+    struct listing *listing;
+    const msbt_info *info;
+    const char *label;
+};
+
+static int print_message(const char *name, size_t length, uint32_t index, void *user)
+{
+    const struct message_print *print = user;
+    size_t needed;
+    char *text;
+    rom3ds_result result = msbt_message(print->info, index, NULL, 0, &needed);
+
+    if (result != ROM3DS_OK || needed > SIZE_MAX - 1 ||
+        !(text = malloc(needed + 1))) {
+        print->listing->error = result == ROM3DS_OK ? ROM3DS_OUT_OF_MEMORY : result;
+        return 1;
+    }
+    msbt_message(print->info, index, text, needed + 1, NULL);
+    printf("%s %.*s\t", print->label, (int)length, name);
+    print_text(text);
+    if (putchar('\n') == EOF) print->listing->error = ROM3DS_IO_ERROR;
+    free(text);
+    return print->listing->error != ROM3DS_OK;
+}
+
+static rom3ds_result print_messages(struct listing *listing, const char *label,
+                                    const unsigned char *buffer, size_t size)
+{
+    msbt_info info;
+    struct message_print print;
+    rom3ds_result result = msbt_parse(buffer, size, &info);
+
+    print.listing = listing;
+    print.info = &info;
+    print.label = label;
+    return result == ROM3DS_OK ? msbt_labels(&info, print_message, &print) : result;
+}
+
+struct csar_count {
+    unsigned embedded, external;
+};
+
+static int count_csar_file(const csar_file *file, void *user)
+{
+    struct csar_count *count = user;
+    if (file->path) ++count->external;
+    else if (file->data) ++count->embedded;
+    return 0;
+}
+
+static rom3ds_result print_csar(struct listing *listing, const char *label,
+                                const unsigned char *buffer, size_t size)
+{
+    csar_info info;
+    struct csar_count count = {0, 0};
+    rom3ds_result result = csar_parse(buffer, size, &info);
+
+    if (result == ROM3DS_OK) result = csar_list_files(&info, count_csar_file, &count);
+    if (result != ROM3DS_OK) return result;
+    printf("%s sounds=%u banks=%u wave-archives=%u sets=%u groups=%u players=%u "
+           "files=%u embedded=%u external=%u\n", label, info.sound_count,
+           info.bank_count, info.wave_archive_count, info.set_count,
+           info.group_count, info.player_count, info.file_count, count.embedded,
+           count.external);
+    if (ferror(stdout)) listing->error = ROM3DS_IO_ERROR;
+    return ROM3DS_OK;
+}
+
+static rom3ds_result print_font(struct listing *listing, const char *label,
+                                const unsigned char *buffer, size_t size)
+{
+    cfnt_info info;
+    rom3ds_result result = cfnt_parse(buffer, size, &info);
+
+    if (result != ROM3DS_OK) return result;
+    if (printf("%s height=%u cell=%ux%u sheets=%u %ux%u %s glyphs=%u\n", label,
+               info.height, info.cell_width, info.cell_height, info.sheet_count,
+               info.sheet_width, info.sheet_height,
+               bctex_format_name(info.sheet_format), info.glyph_count) < 0)
+        listing->error = ROM3DS_IO_ERROR;
+    return ROM3DS_OK;
+}
+
+static rom3ds_result print_icon(struct listing *listing, const char *label,
+                                const unsigned char *buffer, size_t size)
+{
+    smdh_info info;
+    rom3ds_result result = smdh_parse(buffer, size, &info);
+    const smdh_title *title;
+
+    if (result != ROM3DS_OK) return result;
+    title = &info.titles[SMDH_ENGLISH];
+    if (printf("%s version=%u region_lock=0x%x \"%s\" by \"%s\"\n", label,
+               info.version, info.region_lock, title->short_title,
+               title->publisher) < 0)
+        listing->error = ROM3DS_IO_ERROR;
+    return ROM3DS_OK;
+}
+
 struct model_scan {
     struct listing *listing;
     const char *label;
@@ -289,7 +427,11 @@ static int scan_archive_entry(const darc_entry *entry, void *user)
     char *label;
 
     if (entry->is_directory || entry->size < 4 ||
-        (memcmp(data, "CGFX", 4) != 0 && memcmp(data, "darc", 4) != 0))
+        (memcmp(data, scan->listing->messages ? "MsgS" :
+                      scan->listing->csar ? "CSAR" :
+                      scan->listing->fonts ? "CFNT" :
+                      scan->listing->icons ? "SMDH" : "CGFX", 4) != 0 &&
+         memcmp(data, "darc", 4) != 0))
         return 0;
     length = strlen(scan->label);
     label_size = strlen(entry->path);
@@ -329,6 +471,20 @@ static void scan_models(struct listing *listing, const char *label,
     }
     if (size >= 4 && memcmp(buffer, "darc", 4) == 0) {
         result = darc_list(buffer, size, scan_archive_entry, &scan);
+    } else if (listing->cgfx_textures) {
+        result = print_cgfx_textures(listing, label, buffer, size);
+    } else if (listing->icons) {
+        result = size >= 4 && memcmp(buffer, "SMDH", 4) == 0
+            ? print_icon(listing, label, buffer, size) : ROM3DS_OK;
+    } else if (listing->fonts) {
+        result = size >= 4 && memcmp(buffer, "CFNT", 4) == 0
+            ? print_font(listing, label, buffer, size) : ROM3DS_OK;
+    } else if (listing->csar) {
+        result = size >= 4 && memcmp(buffer, "CSAR", 4) == 0
+            ? print_csar(listing, label, buffer, size) : ROM3DS_OK;
+    } else if (listing->messages) {
+        result = size >= 4 && memcmp(buffer, "MsgS", 4) == 0
+            ? print_messages(listing, label, buffer, size) : ROM3DS_OK;
     } else if (listing->bcres_info) {
         result = describe_bcres(listing, label, buffer, size);
     } else {
@@ -478,6 +634,11 @@ int main(int argc, char **argv)
         strcmp(argv[1], "--models") != 0 &&
         strcmp(argv[1], "--sounds") != 0 &&
         strcmp(argv[1], "--sound-info") != 0 &&
+        strcmp(argv[1], "--messages") != 0 &&
+        strcmp(argv[1], "--sound-archives") != 0 &&
+        strcmp(argv[1], "--fonts") != 0 &&
+        strcmp(argv[1], "--icons") != 0 &&
+        strcmp(argv[1], "--cgfx-textures") != 0 &&
         strcmp(argv[1], "--bcres-info") != 0) {
         rom_path = argv[1];
     } else if (argc == 3 && strcmp(argv[1], "--textures") == 0) {
@@ -491,6 +652,26 @@ int main(int argc, char **argv)
         rom_path = argv[2];
     } else if (argc == 3 && strcmp(argv[1], "--sound-info") == 0) {
         listing.sound_info = 1;
+        rom_path = argv[2];
+    } else if (argc == 3 && strcmp(argv[1], "--messages") == 0) {
+        listing.models = 1;
+        listing.messages = 1;
+        rom_path = argv[2];
+    } else if (argc == 3 && strcmp(argv[1], "--sound-archives") == 0) {
+        listing.models = 1;
+        listing.csar = 1;
+        rom_path = argv[2];
+    } else if (argc == 3 && strcmp(argv[1], "--cgfx-textures") == 0) {
+        listing.models = 1;
+        listing.cgfx_textures = 1;
+        rom_path = argv[2];
+    } else if (argc == 3 && strcmp(argv[1], "--icons") == 0) {
+        listing.models = 1;
+        listing.icons = 1;
+        rom_path = argv[2];
+    } else if (argc == 3 && strcmp(argv[1], "--fonts") == 0) {
+        listing.models = 1;
+        listing.fonts = 1;
         rom_path = argv[2];
     } else if (argc == 3 && strcmp(argv[1], "--models") == 0) {
         listing.models = 1;
