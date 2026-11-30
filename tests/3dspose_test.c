@@ -34,6 +34,7 @@ struct walk {
 };
 
 static unsigned long bind_ok, bind_total;
+static unsigned long vertex_total, vertex_invalid, vertex_bind_ok;
 
 static void put32(unsigned char *p, uint32_t n)
 {
@@ -165,6 +166,65 @@ static int near_identity(const float m[12])
     return 1;
 }
 
+static int close(float a, float b)
+{
+    float tolerance = 1e-3f * (1.0f + (b < 0 ? -b : b));
+    return a - b < tolerance && b - a < tolerance;
+}
+
+/* Skins every shape of a posed model and checks the vertices its indices use. */
+static void check_skin(const cmdl_model *model, const float (*skin)[12], int bind)
+{
+    uint32_t s, m;
+
+    for (s = 0; s < model->shape_count; ++s) {
+        cmdl_shape shape;
+        float (*positions)[3];
+        unsigned char *valid;
+        CHECK(cmdl_get_shape(model, s, &shape) == ROM3DS_OK);
+        positions = malloc((shape.vertex_count + 1) * sizeof *positions);
+        valid = malloc(shape.vertex_count + 1);
+        CHECK(positions && valid);
+        for (m = 0; m < shape.submesh_count; ++m) {
+            cmdl_submesh submesh;
+            cmdl_vertex_buffer buffers[16];
+            uint32_t b, ib, k;
+            CHECK(cmdl_get_submesh(model, s, m, &submesh) == ROM3DS_OK);
+            CHECK(pose_skin_shape(model, s, m, skin, positions, NULL, valid) == ROM3DS_OK);
+            for (b = 0; b < shape.vertex_buffer_count; ++b)
+                CHECK(cmdl_get_vertex_buffer(model, s, b, &buffers[b]) == ROM3DS_OK);
+            for (ib = 0; ib < submesh.index_buffer_count; ++ib) {
+                cmdl_index_buffer indices;
+                CHECK(cmdl_get_index_buffer(model, s, m, ib, &indices) == ROM3DS_OK);
+                for (k = 0; k < indices.count; ++k) {
+                    uint32_t v = cmdl_index(&indices, k);
+                    int j;
+                    if (bind) ++vertex_total;
+                    if (!valid[v]) {
+                        ++vertex_invalid;
+                        continue;
+                    }
+                    for (j = 0; j < 3; ++j) CHECK(is_finite(positions[v][j]));
+                    if (bind) {
+                        cmdl_submesh plain = submesh;
+                        float expected[3];
+                        plain.skinning = CMDL_SKINNING_NONE;
+                        CHECK(pose_skin_vertex(&plain, buffers, shape.vertex_buffer_count, v,
+                                               shape.position_offset, skin, model->bone_count,
+                                               expected, NULL));
+                        if (close(positions[v][0], expected[0]) &&
+                            close(positions[v][1], expected[1]) &&
+                            close(positions[v][2], expected[2]))
+                            ++vertex_bind_ok;
+                    }
+                }
+            }
+        }
+        free(positions);
+        free(valid);
+    }
+}
+
 /* Poses a model; for the bind pose also counts skin matrices close to identity. */
 static void check_pose(const cmdl_model *model, const canm_animation *anim, float frame,
                        int bind)
@@ -182,6 +242,7 @@ static void check_pose(const cmdl_model *model, const canm_animation *anim, floa
             for (j = 0; j < 12; ++j) CHECK(is_finite(world[i][j]) && is_finite(skin[i][j]));
         }
     }
+    check_skin(model, (const float (*)[12])skin, bind);
 }
 
 static void test_wrap(void)
@@ -244,6 +305,79 @@ static void test_pose(void)
     CHECK(pose_evaluate(&model, NULL, 0.0f, NULL, NULL) == ROM3DS_INVALID_ARGUMENT);
     memset(&model, 0, sizeof model);
     CHECK(pose_evaluate(&model, NULL, 0.0f, world, NULL) == ROM3DS_INVALID_ARGUMENT);
+}
+
+static void test_skin(void)
+{
+    /* Table entry 0 is bone 1, entry 1 is bone 0. */
+    static const unsigned char table[] = {1, 0, 0, 0, 0, 0, 0, 0};
+    static unsigned char vertices[2][16];
+    cmdl_submesh submesh = {CMDL_SKINNING_SMOOTH, 2, table, 0};
+    cmdl_vertex_buffer buffers[2];
+    /* Bone 0 stays, bone 1 moves 10 along X and doubles X. */
+    float skin[2][12] = {{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0},
+                         {2, 0, 0, 10, 0, 1, 0, 0, 0, 0, 1, 0}};
+    float offset[3] = {0, 0, 1}, p[3], n[3];
+    int i;
+
+    memset(buffers, 0, sizeof buffers);
+    buffers[0].stride = 16;
+    buffers[0].vertex_count = 2;
+    buffers[0].data = &vertices[0][0];
+    buffers[0].attribute_count = 3;
+    buffers[0].attributes[0].usage = CMDL_POSITION;
+    buffers[0].attributes[0].format = CMDL_FLOAT;
+    buffers[0].attributes[0].elements = 3;
+    buffers[0].attributes[0].scale = 1.0f;
+    buffers[0].attributes[1].usage = CMDL_BONE_INDEX;
+    buffers[0].attributes[1].format = CMDL_UBYTE;
+    buffers[0].attributes[1].elements = 2;
+    buffers[0].attributes[1].scale = 1.0f;
+    buffers[0].attributes[1].offset = 12;
+    buffers[0].attributes[2].usage = CMDL_BONE_WEIGHT;
+    buffers[0].attributes[2].format = CMDL_UBYTE;
+    buffers[0].attributes[2].elements = 2;
+    buffers[0].attributes[2].scale = 0.01f;
+    buffers[0].attributes[2].offset = 14;
+    buffers[1].fixed = 1;
+    buffers[1].attribute_count = 1;
+    buffers[1].attributes[0].usage = CMDL_NORMAL;
+    buffers[1].attributes[0].format = CMDL_FLOAT;
+    buffers[1].attributes[0].elements = 3;
+    buffers[1].attributes[0].scale = 1.0f;
+    buffers[1].fixed_value[0] = 1.0f;
+
+    /* Vertex 0: (1, 2, 3) split evenly between bone 1 (entry 0) and bone 0
+       (entry 1). Vertex 1 uses table entry 7, which does not exist. */
+    putf(vertices[0], 1.0f);
+    putf(vertices[0] + 4, 2.0f);
+    putf(vertices[0] + 8, 3.0f);
+    vertices[0][12] = 0;
+    vertices[0][13] = 1;
+    vertices[0][14] = 50;
+    vertices[0][15] = 50;
+    putf(vertices[1], 4.0f);
+    vertices[1][12] = 7;
+
+    CHECK(pose_skin_vertex(&submesh, buffers, 2, 0, offset, skin, 2, p, n));
+    /* Position (1, 2, 4): bone 1 gives (12, 2, 4), bone 0 gives (1, 2, 4). */
+    CHECK(near(p[0], 6.5f) && near(p[1], 2.0f) && near(p[2], 4.0f));
+    /* Normal (1, 0, 0): (2, 0, 0) and (1, 0, 0) average to (1.5, 0, 0). */
+    CHECK(near(n[0], 1.0f) && near(n[1], 0.0f));
+
+    submesh.skinning = CMDL_SKINNING_RIGID; /* first index only, full weight */
+    CHECK(pose_skin_vertex(&submesh, buffers, 2, 0, offset, skin, 2, p, n));
+    CHECK(near(p[0], 12.0f) && near(p[2], 4.0f));
+
+    CHECK(!pose_skin_vertex(&submesh, buffers, 2, 1, offset, skin, 2, p, n));
+    CHECK(near(p[0], 4.0f) && near(p[2], 1.0f)); /* unskinned fallback */
+    CHECK(!pose_skin_vertex(&submesh, buffers, 2, 0, offset, skin, 1, p, n)); /* bone 1 missing */
+    CHECK(!pose_skin_vertex(&submesh, buffers, 2, 2, offset, skin, 2, p, n)); /* no vertex 2 */
+    for (i = 0; i < 3; ++i) CHECK(p[i] == 0.0f);
+
+    submesh.skinning = CMDL_SKINNING_NONE;
+    CHECK(pose_skin_vertex(&submesh, buffers, 2, 0, NULL, skin, 2, p, NULL));
+    CHECK(near(p[0], 1.0f) && near(p[2], 3.0f));
 }
 
 struct scan {
@@ -328,11 +462,15 @@ int main(int argc, char **argv)
         CHECK(rom3ds_list(w.rom, ROM3DS_ROOT, walk_entry, &w) == ROM3DS_OK);
         printf("Posed %lu models, %lu with animations; bind skin matrices: %lu of %lu near identity\n",
                w.parsed, w.animated, bind_ok, bind_total);
+        printf("Skinned %lu referenced vertices, %lu unskinnable; %lu match the bind pose\n",
+               vertex_total, vertex_invalid, vertex_bind_ok);
         CHECK(w.parsed > 0 && bind_ok * 100 >= bind_total * 99);
+        CHECK(vertex_invalid == 0 && vertex_bind_ok * 100 >= vertex_total * 98);
         rom3ds_close(w.rom);
         return 0;
     }
     test_pose();
     test_wrap();
+    test_skin();
     return 0;
 }

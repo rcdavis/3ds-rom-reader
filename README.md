@@ -292,6 +292,26 @@ pose_bind(&model, &anim, bindings);                 /* element index or -1 per b
 pose_evaluate_bound(&model, &anim, bindings, frame, world, skin);
 ```
 
+### Skinning
+
+`pose_skin_shape` turns the `skin` matrices into posed vertices:
+
+```c
+float (*positions)[3] = malloc(shape.vertex_count * sizeof *positions);
+float (*normals)[3] = malloc(shape.vertex_count * sizeof *normals);   /* optional */
+pose_skin_shape(&model, shape_index, submesh_index, skin, positions, normals, NULL);
+```
+
+Positions include the shape's position offset. Rigid submeshes use the first
+bone index at full weight, smooth ones the weighted sum of up to four bones
+(weights are used as stored, not renormalized); normals are rotated by the
+linear part of the same matrices and renormalized. A shape's submeshes share
+its vertices but have their own bone tables, so only the vertices a submesh's
+indices refer to are meaningful; the optional `valid` array marks the ones that
+could be skinned. `pose_skin_vertex` does a single vertex. On the reference
+ROM every referenced vertex can be skinned, and in the bind pose 99.996% of
+them land on their unskinned position.
+
 ## CLI viewer
 
 Build the project as above, then list all files in the application RomFS:

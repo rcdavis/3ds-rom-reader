@@ -172,3 +172,126 @@ rom3ds_result pose_evaluate_bound(const cmdl_model *model, const canm_animation 
     if (!anim || !bindings) return ROM3DS_INVALID_ARGUMENT;
     return evaluate(model, anim, bindings, frame, world, skin);
 }
+
+static int find_attribute(const cmdl_vertex_buffer *buffers, uint32_t buffer_count,
+                          uint32_t usage, const cmdl_vertex_buffer **buffer,
+                          const cmdl_attribute **attribute)
+{
+    uint32_t i, j;
+    for (i = 0; i < buffer_count; ++i) {
+        for (j = 0; j < buffers[i].attribute_count; ++j) {
+            if (buffers[i].attributes[j].usage == usage) {
+                *buffer = &buffers[i];
+                *attribute = &buffers[i].attributes[j];
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static void transform_point(const float *m, const float p[3], float out[3])
+{
+    int r;
+    for (r = 0; r < 3; ++r)
+        out[r] = m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3];
+}
+
+static void transform_direction(const float *m, const float n[3], float out[3])
+{
+    int r;
+    for (r = 0; r < 3; ++r)
+        out[r] = m[r * 4] * n[0] + m[r * 4 + 1] * n[1] + m[r * 4 + 2] * n[2];
+}
+
+int pose_skin_vertex(const cmdl_submesh *submesh, const cmdl_vertex_buffer *buffers,
+                     uint32_t buffer_count, uint32_t vertex, const float position_offset[3],
+                     const float (*skin)[12], uint32_t skin_count, float position[3],
+                     float normal[3])
+{
+    const cmdl_vertex_buffer *buffer;
+    const cmdl_attribute *attribute;
+    float p[4], n[4] = {0, 0, 0, 0}, indices[4] = {0, 0, 0, 0}, weights[4] = {0, 0, 0, 0};
+    float skinned_p[3] = {0, 0, 0}, skinned_n[3] = {0, 0, 0};
+    uint32_t index_count = 0, weight_count = 0, i;
+    int r;
+
+    if (position) memset(position, 0, 3 * sizeof *position);
+    if (normal) memset(normal, 0, 3 * sizeof *normal);
+    if (!submesh || !buffers || !position ||
+        !find_attribute(buffers, buffer_count, CMDL_POSITION, &buffer, &attribute) ||
+        !cmdl_read_attribute(buffer, attribute, vertex, p))
+        return 0;
+    for (r = 0; r < 3; ++r) p[r] += position_offset ? position_offset[r] : 0.0f;
+    if (find_attribute(buffers, buffer_count, CMDL_NORMAL, &buffer, &attribute))
+        cmdl_read_attribute(buffer, attribute, vertex, n);
+    memcpy(position, p, 3 * sizeof *position);
+    if (normal) memcpy(normal, n, 3 * sizeof *normal);
+
+    if (submesh->skinning == CMDL_SKINNING_NONE ||
+        !find_attribute(buffers, buffer_count, CMDL_BONE_INDEX, &buffer, &attribute) ||
+        !cmdl_read_attribute(buffer, attribute, vertex, indices))
+        return 1;
+    index_count = attribute->elements;
+    if (find_attribute(buffers, buffer_count, CMDL_BONE_WEIGHT, &buffer, &attribute) &&
+        cmdl_read_attribute(buffer, attribute, vertex, weights))
+        weight_count = attribute->elements;
+    if (submesh->skinning == CMDL_SKINNING_RIGID || weight_count == 0) {
+        memset(weights, 0, sizeof weights);
+        weights[0] = 1.0f;
+        index_count = 1;
+    }
+
+    for (i = 0; i < index_count && i < 4; ++i) {
+        float tp[3], tn[3];
+        uint32_t entry, bone;
+        if (weights[i] == 0.0f) continue;
+        if (!(indices[i] >= 0.0f) || indices[i] > 65535.0f) return 0;
+        entry = (uint32_t)(indices[i] + 0.5f);
+        if (entry >= submesh->bone_count) return 0;
+        bone = cmdl_submesh_bone(submesh, entry);
+        if (!skin || bone >= skin_count) return 0;
+        transform_point(skin[bone], p, tp);
+        transform_direction(skin[bone], n, tn);
+        for (r = 0; r < 3; ++r) {
+            skinned_p[r] += weights[i] * tp[r];
+            skinned_n[r] += weights[i] * tn[r];
+        }
+    }
+    memcpy(position, skinned_p, sizeof skinned_p);
+    if (normal) {
+        float length = sqrtf(skinned_n[0] * skinned_n[0] + skinned_n[1] * skinned_n[1] +
+                             skinned_n[2] * skinned_n[2]);
+        for (r = 0; r < 3; ++r) normal[r] = length > 0.0f ? skinned_n[r] / length : 0.0f;
+    }
+    return 1;
+}
+
+#define MAX_SHAPE_BUFFERS 16
+
+rom3ds_result pose_skin_shape(const cmdl_model *model, uint32_t shape, uint32_t submesh,
+                              const float (*skin)[12], float (*positions)[3],
+                              float (*normals)[3], unsigned char *valid)
+{
+    cmdl_shape s;
+    cmdl_submesh sm;
+    cmdl_vertex_buffer buffers[MAX_SHAPE_BUFFERS];
+    uint32_t i;
+    rom3ds_result result;
+
+    if (!model || !skin || !positions) return ROM3DS_INVALID_ARGUMENT;
+    if ((result = cmdl_get_shape(model, shape, &s)) != ROM3DS_OK) return result;
+    if ((result = cmdl_get_submesh(model, shape, submesh, &sm)) != ROM3DS_OK) return result;
+    if (s.vertex_buffer_count > MAX_SHAPE_BUFFERS) return ROM3DS_INVALID_FORMAT;
+    for (i = 0; i < s.vertex_buffer_count; ++i)
+        if ((result = cmdl_get_vertex_buffer(model, shape, i, &buffers[i])) != ROM3DS_OK)
+            return result;
+    for (i = 0; i < s.vertex_count; ++i) {
+        float n[3];
+        int ok = pose_skin_vertex(&sm, buffers, s.vertex_buffer_count, i, s.position_offset,
+                                  skin, model->bone_count, positions[i], n);
+        if (normals) memcpy(normals[i], n, sizeof n);
+        if (valid) valid[i] = (unsigned char)ok;
+    }
+    return ROM3DS_OK;
+}
