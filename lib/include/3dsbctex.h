@@ -56,6 +56,23 @@ rom3ds_result bctex_parse_index(const void *buffer, size_t size, uint32_t index,
                                 bctex_info *info);
 const char *bctex_format_name(bctex_format format);
 
+/*
+ * Size of mip level `level` (0 is the full size): each dimension halves,
+ * down to 1. Returns ROM3DS_INVALID_ARGUMENT for a level past `mip_levels`.
+ */
+rom3ds_result bctex_level_dimensions(const bctex_info *info, uint32_t level,
+                                     uint32_t *width, uint32_t *height);
+/*
+ * Decodes mip level `level` of the first face to 8-bit RGBA, top row first,
+ * width * height * 4 bytes (see bctex_level_dimensions). Luminance formats
+ * replicate to RGB, A8 has black colour, and HILO8 puts its two bytes in red
+ * and green. `rgba_size` is the capacity of `rgba`; a smaller buffer returns
+ * ROM3DS_INVALID_ARGUMENT. ETC1 blocks are decoded with the base colours as
+ * stored, so a block whose colour deltas overflow wraps.
+ */
+rom3ds_result bctex_decode(const bctex_info *info, uint32_t level, unsigned char *rgba,
+                           size_t rgba_size);
+
 #ifdef __cplusplus
 }
 #endif

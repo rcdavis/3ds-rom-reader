@@ -86,11 +86,21 @@ static int walk_entry(const rom3ds_entry *entry, void *user)
         --w->depth;
     } else if (length > 6 && strcmp(entry->name + length - 6, ".bctex") == 0) {
         bctex_info info;
+        uint32_t level;
         unsigned char *buffer = malloc(entry->size);
         CHECK(buffer != NULL);
         CHECK(rom3ds_read(w->rom, entry, 0, buffer, entry->size) == ROM3DS_OK);
         CHECK(bctex_parse(buffer, entry->size, &info) == ROM3DS_OK);
         CHECK(info.name[0] != '\0');
+        for (level = 0; level < info.mip_levels; ++level) {
+            uint32_t width, height;
+            unsigned char *rgba;
+            CHECK(bctex_level_dimensions(&info, level, &width, &height) == ROM3DS_OK);
+            rgba = malloc((size_t)width * height * 4);
+            CHECK(rgba != NULL);
+            CHECK(bctex_decode(&info, level, rgba, (size_t)width * height * 4) == ROM3DS_OK);
+            free(rgba);
+        }
         free(buffer);
         ++w->parsed;
     }
@@ -128,6 +138,123 @@ static void test_cube_map(void)
     expect_invalid(copy, sizeof(copy));
 }
 
+static bctex_info raw_info(const unsigned char *data, size_t size, uint32_t w, uint32_t h,
+                           uint32_t levels, bctex_format format)
+{
+    bctex_info info;
+    memset(&info, 0, sizeof info);
+    info.data = data;
+    info.data_size = size;
+    info.width = w;
+    info.height = h;
+    info.mip_levels = levels;
+    info.texture_count = 1;
+    info.face_count = 1;
+    info.format = format;
+    return info;
+}
+
+static void test_decode(void)
+{
+    unsigned char data[1024], out[16 * 16 * 4];
+    unsigned x, y, i;
+    uint32_t w, h;
+    bctex_info info;
+
+    /* L8: texels are stored in 8x8 tiles, in Z order inside a tile. */
+    for (i = 0; i < 128; ++i) data[i] = (unsigned char)i;
+    info = raw_info(data, 128, 16, 8, 1, BCTEX_L8);
+    CHECK(bctex_decode(&info, 0, out, sizeof out) == ROM3DS_OK);
+    for (y = 0; y < 8; ++y) {
+        for (x = 0; x < 16; ++x) {
+            unsigned z = 0, bit, expected;
+            for (bit = 0; bit < 3; ++bit)
+                z |= ((x >> bit & 1) << (2 * bit)) | ((y >> bit & 1) << (2 * bit + 1));
+            expected = (x / 8) * 64 + z;
+            CHECK(out[(y * 16 + x) * 4] == expected && out[(y * 16 + x) * 4 + 1] == expected);
+            CHECK(out[(y * 16 + x) * 4 + 3] == 255);
+        }
+    }
+
+    /* A second mip level starts after the padded first one. */
+    memset(data, 0, sizeof data);
+    data[256] = 77;
+    info = raw_info(data, 256 + 64, 16, 16, 2, BCTEX_L8);
+    CHECK(bctex_level_dimensions(&info, 1, &w, &h) == ROM3DS_OK && w == 8 && h == 8);
+    CHECK(bctex_level_dimensions(&info, 2, &w, &h) == ROM3DS_INVALID_ARGUMENT);
+    CHECK(bctex_decode(&info, 1, out, 8 * 8 * 4) == ROM3DS_OK && out[0] == 77);
+    CHECK(bctex_decode(&info, 1, out, 8 * 8 * 4 - 1) == ROM3DS_INVALID_ARGUMENT);
+    CHECK(bctex_decode(&info, 2, out, sizeof out) == ROM3DS_INVALID_ARGUMENT);
+    info.data_size = 256 + 63;
+    CHECK(bctex_decode(&info, 1, out, sizeof out) == ROM3DS_INVALID_FORMAT);
+
+    /* Channel layouts. */
+    memset(data, 0, sizeof data);
+    data[0] = 0x11; data[1] = 0x22; data[2] = 0x33; data[3] = 0x44; /* A B G R */
+    info = raw_info(data, 256, 8, 8, 1, BCTEX_RGBA8);
+    CHECK(bctex_decode(&info, 0, out, sizeof out) == ROM3DS_OK);
+    CHECK(out[0] == 0x44 && out[1] == 0x33 && out[2] == 0x22 && out[3] == 0x11);
+
+    memset(data, 0, sizeof data);
+    data[0] = 0x00; data[1] = 0xf8;
+    info = raw_info(data, 128, 8, 8, 1, BCTEX_RGB565);
+    CHECK(bctex_decode(&info, 0, out, sizeof out) == ROM3DS_OK);
+    CHECK(out[0] == 255 && out[1] == 0 && out[2] == 0 && out[3] == 255);
+
+    data[0] = 0x0f; data[1] = 0xf0; /* R 15, G 0, B 0, A 15 for RGBA4 */
+    info = raw_info(data, 128, 8, 8, 1, BCTEX_RGBA4);
+    CHECK(bctex_decode(&info, 0, out, sizeof out) == ROM3DS_OK);
+    CHECK(out[0] == 255 && out[1] == 0 && out[2] == 0 && out[3] == 255);
+
+    data[0] = 0x80; data[1] = 0x40; /* alpha, luminance */
+    info = raw_info(data, 128, 8, 8, 1, BCTEX_LA8);
+    CHECK(bctex_decode(&info, 0, out, sizeof out) == ROM3DS_OK);
+    CHECK(out[0] == 0x40 && out[2] == 0x40 && out[3] == 0x80);
+
+    /* 4-bit formats hold the first texel in the low nibble. */
+    memset(data, 0, sizeof data);
+    data[0] = 0xf1;
+    info = raw_info(data, 32, 8, 8, 1, BCTEX_L4);
+    CHECK(bctex_decode(&info, 0, out, sizeof out) == ROM3DS_OK);
+    CHECK(out[0] == 17 && out[4] == 255);
+    info = raw_info(data, 32, 8, 8, 1, BCTEX_A4);
+    CHECK(bctex_decode(&info, 0, out, sizeof out) == ROM3DS_OK);
+    CHECK(out[3] == 17 && out[7] == 255 && out[0] == 0);
+
+    /* ETC1, individual mode: base 0x88 -> 136, table 0 modifiers +-2 and +-8. */
+    memset(data, 0, sizeof data);
+    for (i = 0; i < 4; ++i) {
+        unsigned char *block = data + i * 8;
+        block[5] = block[6] = block[7] = 0x88;
+        block[7] = (unsigned char)((i + 1) << 4 | 8);
+    }
+    data[0] = 1; data[2] = 1; /* bits 0 and 16: texel (0, 0) uses index 3 */
+    info = raw_info(data, 32, 8, 8, 1, BCTEX_ETC1);
+    CHECK(bctex_decode(&info, 0, out, sizeof out) == ROM3DS_OK);
+    CHECK(out[1] == 136 - 8 && out[2] == 136 - 8 && out[3] == 255);
+    CHECK(out[(1 * 8 + 1) * 4 + 1] == 136 + 2);
+    /* Blocks run top-left, top-right, bottom-left, bottom-right. */
+    CHECK(out[(0 * 8 + 4) * 4] == 17 * 2 + 2);
+    CHECK(out[(4 * 8 + 0) * 4] == 17 * 3 + 2);
+    CHECK(out[(4 * 8 + 4) * 4] == 17 * 4 + 2);
+
+    /* ETC1 differential mode with the flip bit clear: left and right halves differ. */
+    memset(data, 0, sizeof data);
+    data[7] = 0x81; /* red: base 16, delta +1 */
+    data[4] = 0x02; /* differential mode */
+    info = raw_info(data, 32, 8, 8, 1, BCTEX_ETC1);
+    CHECK(bctex_decode(&info, 0, out, sizeof out) == ROM3DS_OK);
+    CHECK(out[0] == 134 && out[1] == 2 && out[2] == 2);
+    CHECK(out[2 * 4] == 142);
+
+    /* ETC1A4: the alpha word comes first, one nibble per texel, column by column. */
+    memset(data, 0, sizeof data);
+    data[0] = 0x0f;
+    info = raw_info(data, 64, 8, 8, 1, BCTEX_ETC1A4);
+    CHECK(bctex_decode(&info, 0, out, sizeof out) == ROM3DS_OK);
+    CHECK(out[3] == 255 && out[8 * 4 + 3] == 0 && out[4 + 3] == 0);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2) {
@@ -141,5 +268,6 @@ int main(int argc, char **argv)
     }
     test_synthetic();
     test_cube_map();
+    test_decode();
     return 0;
 }

@@ -26,7 +26,7 @@
 #endif
 
 #define ERROR_LOG "3dsrom-viewer-error.log"
-#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --messages | --sound-archives | --fonts | --icons | --cgfx-textures | --mesh-info | --anim-info | --pose-info | --bcres-info [archive-path]] <unencrypted.3ds>\n       %s --export-gltf <unencrypted.3ds> <bcres-path> <output.glb> [animation]\n"
+#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --messages | --sound-archives | --fonts | --icons | --cgfx-textures | --mesh-info | --anim-info | --pose-info | --bcres-info [archive-path]] <unencrypted.3ds>\n       %s --export-gltf <unencrypted.3ds> <bcres-path> <output.glb> [animation]\n       %s --export-texture <unencrypted.3ds> <bcres-path> <output.png> [index [level]]\n"
 #define MAX_TEXTURE_SIZE (UINT64_C(256) << 20)
 #define MAX_CONTAINER_SIZE (UINT64_C(256) << 20)
 #define MAX_ARCHIVE_DEPTH 8
@@ -116,6 +116,9 @@ struct listing {
     int anim_info;
     int pose_info;
     int export_gltf;
+    int export_texture;
+    uint32_t texture_index;
+    uint32_t texture_level;
     const char *export_path;
     const char *export_animation;
     int exported;
@@ -1182,6 +1185,155 @@ static rom3ds_result print_cgfx_textures(struct listing *listing, const char *la
     return result;
 }
 
+static uint32_t crc32_update(uint32_t crc, const unsigned char *data, size_t length)
+{
+    uint32_t i, k;
+    static uint32_t table[256];
+
+    if (!table[1]) {
+        for (i = 0; i < 256; ++i) {
+            uint32_t c = i;
+            for (k = 0; k < 8; ++k) c = c & 1 ? 0xedb88320u ^ (c >> 1) : c >> 1;
+            table[i] = c;
+        }
+    }
+    crc = ~crc;
+    while (length--) crc = table[(crc ^ *data++) & 0xff] ^ (crc >> 8);
+    return ~crc;
+}
+
+static void put_be32(unsigned char *p, uint32_t n)
+{
+    p[0] = (unsigned char)(n >> 24);
+    p[1] = (unsigned char)(n >> 16);
+    p[2] = (unsigned char)(n >> 8);
+    p[3] = (unsigned char)n;
+}
+
+static int write_png_chunk(FILE *f, const char *type, const unsigned char *data, size_t length)
+{
+    unsigned char head[8], tail[4];
+    uint32_t crc;
+
+    put_be32(head, (uint32_t)length);
+    memcpy(head + 4, type, 4);
+    crc = crc32_update(0, head + 4, 4);
+    crc = crc32_update(crc, data, length);
+    put_be32(tail, crc);
+    return fwrite(head, 1, 8, f) == 8 && (!length || fwrite(data, 1, length, f) == length) &&
+           fwrite(tail, 1, 4, f) == 4;
+}
+
+/* Writes 8-bit RGBA pixels as a PNG, using uncompressed deflate blocks. */
+static int write_png(const char *path, uint32_t width, uint32_t height,
+                     const unsigned char *rgba)
+{
+    static const unsigned char signature[8] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+    size_t stride = (size_t)width * 4 + 1, raw_size = stride * height, blocks, z_size, pos = 0;
+    unsigned char *raw, *z, header[13];
+    uint32_t a = 1, b = 0, y;
+    size_t i, offset = 2;
+    FILE *f;
+    int ok;
+
+    if (height && raw_size / height != stride) return 0;
+    blocks = raw_size / 65535 + 1;
+    z_size = raw_size + blocks * 5 + 6;
+    raw = malloc(raw_size);
+    z = malloc(z_size);
+    if (!raw || !z) {
+        free(raw);
+        free(z);
+        errno = ENOMEM;
+        return 0;
+    }
+    for (y = 0; y < height; ++y) {
+        raw[(size_t)y * stride] = 0;
+        memcpy(raw + (size_t)y * stride + 1, rgba + (size_t)y * width * 4, (size_t)width * 4);
+    }
+    for (i = 0; i < raw_size; ++i) {
+        a = (a + raw[i]) % 65521;
+        b = (b + a) % 65521;
+    }
+    z[0] = 0x78;
+    z[1] = 0x01;
+    while (pos < raw_size || offset == 2) {
+        size_t n = raw_size - pos > 65535 ? 65535 : raw_size - pos;
+        z[offset++] = pos + n == raw_size;
+        z[offset++] = (unsigned char)n;
+        z[offset++] = (unsigned char)(n >> 8);
+        z[offset++] = (unsigned char)~n;
+        z[offset++] = (unsigned char)(~n >> 8);
+        memcpy(z + offset, raw + pos, n);
+        offset += n;
+        pos += n;
+        if (!n) break;
+    }
+    put_be32(z + offset, b << 16 | a);
+    offset += 4;
+
+    put_be32(header, width);
+    put_be32(header + 4, height);
+    header[8] = 8;
+    header[9] = 6;
+    header[10] = header[11] = header[12] = 0;
+    f = fopen(path, "wb");
+    ok = f && fwrite(signature, 1, 8, f) == 8 && write_png_chunk(f, "IHDR", header, 13) &&
+         write_png_chunk(f, "IDAT", z, offset) && write_png_chunk(f, "IEND", NULL, 0);
+    if (f && (ferror(f) | (fclose(f) == EOF))) ok = 0;
+    free(raw);
+    free(z);
+    return ok;
+}
+
+/* Decodes one texture of the requested container to a PNG file. */
+static rom3ds_result export_texture(struct listing *listing, const char *label,
+                                    const unsigned char *buffer, size_t size)
+{
+    bcres_info counts;
+    bctex_info info;
+    uint32_t width, height;
+    unsigned char *rgba;
+    rom3ds_result result = bcres_parse(buffer, size, &counts);
+
+    if (result != ROM3DS_OK || !counts.counts[BCRES_TEXTURES] ||
+        (listing->filter && !inside(label, listing->filter)))
+        return result;
+    listing->matched = 1;
+    listing->exported = 1;
+    if (listing->texture_index >= counts.counts[BCRES_TEXTURES])
+        result = ROM3DS_INVALID_ARGUMENT;
+    else
+        result = bctex_parse_index(buffer, size, listing->texture_index, &info);
+    if (result == ROM3DS_OK)
+        result = bctex_level_dimensions(&info, listing->texture_level, &width, &height);
+    if (result == ROM3DS_INVALID_ARGUMENT) {
+        report_error(listing->log, "%s: no texture %u level %u\n", label,
+                     listing->texture_index, listing->texture_level);
+        ++listing->failures;
+        return ROM3DS_OK;
+    }
+    if (result != ROM3DS_OK) return result;
+    if ((uint64_t)width * height > MAX_TEXTURE_SIZE / 4) {
+        report_error(listing->log, "%s: texture is too large\n", label);
+        ++listing->failures;
+        return ROM3DS_OK;
+    }
+    rgba = malloc((size_t)width * height * 4);
+    if (!rgba) return ROM3DS_OUT_OF_MEMORY;
+    result = bctex_decode(&info, listing->texture_level, rgba, (size_t)width * height * 4);
+    if (result == ROM3DS_OK && !write_png(listing->export_path, width, height, rgba)) {
+        report_error(listing->log, "%s: cannot write the file: %s\n", listing->export_path,
+                     strerror(errno));
+        ++listing->failures;
+    } else if (result == ROM3DS_OK) {
+        printf("%s#%u %ux%u %s level=%u\n", label, listing->texture_index, width, height,
+               bctex_format_name(info.format), listing->texture_level);
+    }
+    free(rgba);
+    return result;
+}
+
 static void print_text(const char *text)
 {
     for (; *text; ++text) {
@@ -1365,6 +1517,8 @@ static void scan_models(struct listing *listing, const char *label,
         result = describe_meshes(listing, label, buffer, size);
     } else if (listing->anim_info) {
         result = describe_animations(listing, label, buffer, size);
+    } else if (listing->export_texture) {
+        result = export_texture(listing, label, buffer, size);
     } else if (listing->export_gltf) {
         result = export_gltf(listing, label, buffer, size);
     } else if (listing->pose_info) {
@@ -1541,6 +1695,7 @@ int main(int argc, char **argv)
         strcmp(argv[1], "--anim-info") != 0 &&
         strcmp(argv[1], "--pose-info") != 0 &&
         strcmp(argv[1], "--export-gltf") != 0 &&
+        strcmp(argv[1], "--export-texture") != 0 &&
         strcmp(argv[1], "--bcres-info") != 0) {
         rom_path = argv[1];
     } else if (argc == 3 && strcmp(argv[1], "--textures") == 0) {
@@ -1600,6 +1755,24 @@ int main(int argc, char **argv)
         listing.filter = argv[3];
         listing.export_path = argv[4];
         if (argc >= 6) listing.export_animation = argv[5];
+    } else if (argc >= 5 && argc <= 7 && strcmp(argv[1], "--export-texture") == 0) {
+        char *end;
+        unsigned long value;
+        listing.models = 1;
+        listing.export_texture = 1;
+        rom_path = argv[2];
+        listing.filter = argv[3];
+        listing.export_path = argv[4];
+        if (argc >= 6) {
+            value = strtoul(argv[5], &end, 10);
+            if (!*argv[5] || *end || value > UINT32_MAX) rom_path = NULL;
+            listing.texture_index = (uint32_t)value;
+        }
+        if (argc == 7) {
+            value = strtoul(argv[6], &end, 10);
+            if (!*argv[6] || *end || value > UINT32_MAX) rom_path = NULL;
+            listing.texture_level = (uint32_t)value;
+        }
     } else if ((argc == 3 || argc == 4) && strcmp(argv[1], "--bcres-info") == 0) {
         listing.models = 1;
         listing.bcres_info = 1;
@@ -1621,15 +1794,15 @@ int main(int argc, char **argv)
         return 1;
     }
     if (argc == 2 && strcmp(argv[1], "--help") == 0) {
-        printf(USAGE, argv[0], argv[0]);
+        printf(USAGE, argv[0], argv[0], argv[0]);
         goto done;
     }
     if (!rom_path) {
-        report_error(log, USAGE, argv[0], argv[0]);
+        report_error(log, USAGE, argv[0], argv[0], argv[0]);
         status = 1;
         goto done;
     }
-    if (listing.export_gltf && (same_file(listing.export_path, rom_path) != 0 ||
+    if ((listing.export_gltf || listing.export_texture) && (same_file(listing.export_path, rom_path) != 0 ||
                                same_file(listing.export_path, ERROR_LOG) != 0 ||
                                strcmp(listing.export_path, ERROR_LOG) == 0)) {
         report_error(log, "Cannot overwrite %s: it is the input image or the error log\n",
