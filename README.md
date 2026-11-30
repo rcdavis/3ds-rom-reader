@@ -165,6 +165,25 @@ format such as CWSD, CWAR, CSEQ or CBNK) or external (`path` names a file such
 as a streamed `.bcstm`). Sound names (the STRG block) are not read; none of the
 archives in the game carry one.
 
+## CFNT fonts
+
+`3dscfnt.h` parses a `.bcfnt` bitmap font (`CFNT`) read into memory:
+
+```c
+cfnt_info info;
+uint32_t glyph;
+cfnt_width width;
+if (cfnt_parse(buffer, size, &info) == ROM3DS_OK &&
+    cfnt_glyph_index(&info, 'A', &glyph) && cfnt_glyph_width(&info, glyph, &width))
+    printf("A: glyph %u, %u wide\n", glyph, width.character);
+```
+
+`cfnt_info` describes the font and its glyph sheets (`sheets` is the raw,
+undecoded pixel data in the format `sheet_format`). All width (CWDH) and
+character map (CMAP) blocks are validated up front, so the two lookup functions
+cannot read out of bounds. Version 4 (`FFNT`) and the system font's `CFNU`
+variant are not supported.
+
 ## CLI viewer
 
 Build the project as above, then list all files in the application RomFS:
@@ -212,6 +231,13 @@ To summarize every `.snd` sound archive found inside the archives:
 ```sh
 ./build/viewer-cli/3dsrom-viewer --sound-archives "path/to/game.3ds"
 # /us/0.arc!resident/00.snd sounds=204 banks=0 ... files=204 embedded=0 external=204
+```
+
+To describe each `CFNT` font found inside the archives:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --fonts "path/to/game.3ds"
+# /us/stage/a2700.zrc!stage/bin.arc/bin/fnt.bin height=30 cell=24x27 sheets=14 128x32 A4 glyphs=67
 ```
 
 To list the 3D models, the viewer searches every `.bcres` file, and every
