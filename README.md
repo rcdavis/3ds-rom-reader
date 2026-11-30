@@ -421,7 +421,7 @@ optionally one of the skeletal animations in the same container:
 Each submesh becomes one glTF mesh and node. Models with a skeleton get bone
 nodes, a skin (joints, inverse bind matrices, `JOINTS_0`/`WEIGHTS_0`) and, if an
 animation is named, translation, rotation and scale channels sampled at every
-frame at an assumed 30 frames per second (quaternion order is unconfirmed).
+frame at an assumed 30 frames per second.
 Model transforms, materials and texture coordinates are not written. An
 existing output file is overwritten (but never the ROM or the error log).
 
