@@ -184,6 +184,22 @@ character map (CMAP) blocks are validated up front, so the two lookup functions
 cannot read out of bounds. Version 4 (`FFNT`) and the system font's `CFNU`
 variant are not supported.
 
+## SMDH icons and titles
+
+`3dssmdh.h` parses an `SMDH` block (the app icon and titles) read into memory:
+
+```c
+smdh_info info;
+unsigned char rgba[SMDH_LARGE_ICON_SIZE * SMDH_LARGE_ICON_SIZE * 4];
+if (smdh_parse(buffer, size, &info) == ROM3DS_OK) {
+    puts(info.titles[SMDH_ENGLISH].long_title);
+    smdh_icon_rgba(info.large_icon, SMDH_LARGE_ICON_SIZE, rgba);
+}
+```
+
+Titles of all 16 language slots are converted to UTF-8. `small_icon` (24x24) and
+`large_icon` (48x48) are raw tiled RGB565; `smdh_icon_rgba` decodes them.
+
 ## CLI viewer
 
 Build the project as above, then list all files in the application RomFS:
@@ -238,6 +254,13 @@ To describe each `CFNT` font found inside the archives:
 ```sh
 ./build/viewer-cli/3dsrom-viewer --fonts "path/to/game.3ds"
 # /us/stage/a2700.zrc!stage/bin.arc/bin/fnt.bin height=30 cell=24x27 sheets=14 128x32 A4 glyphs=67
+```
+
+To show the English title and publisher of each `SMDH` block found inside the
+archives:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --icons "path/to/game.3ds"
 ```
 
 To list the 3D models, the viewer searches every `.bcres` file, and every

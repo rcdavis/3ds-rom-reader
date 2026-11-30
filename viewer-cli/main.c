@@ -3,6 +3,7 @@
 #include "3dsbcstm.h"
 #include "3dscfnt.h"
 #include "3dscsar.h"
+#include "3dssmdh.h"
 #include "3dsmsbt.h"
 #include "3dsbctex.h"
 #include "3dsrom.h"
@@ -21,7 +22,7 @@
 #endif
 
 #define ERROR_LOG "3dsrom-viewer-error.log"
-#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --messages | --sound-archives | --fonts | --bcres-info [archive-path]] <unencrypted.3ds>\n"
+#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --messages | --sound-archives | --fonts | --icons | --bcres-info [archive-path]] <unencrypted.3ds>\n"
 #define MAX_TEXTURE_SIZE (UINT64_C(256) << 20)
 #define MAX_CONTAINER_SIZE (UINT64_C(256) << 20)
 #define MAX_ARCHIVE_DEPTH 8
@@ -99,6 +100,7 @@ struct listing {
     int messages;
     int csar;
     int fonts;
+    int icons;
     const char *filter;
     int matched;
     rom3ds *rom;
@@ -360,6 +362,22 @@ static rom3ds_result print_font(struct listing *listing, const char *label,
     return ROM3DS_OK;
 }
 
+static rom3ds_result print_icon(struct listing *listing, const char *label,
+                                const unsigned char *buffer, size_t size)
+{
+    smdh_info info;
+    rom3ds_result result = smdh_parse(buffer, size, &info);
+    const smdh_title *title;
+
+    if (result != ROM3DS_OK) return result;
+    title = &info.titles[SMDH_ENGLISH];
+    if (printf("%s version=%u region_lock=0x%x \"%s\" by \"%s\"\n", label,
+               info.version, info.region_lock, title->short_title,
+               title->publisher) < 0)
+        listing->error = ROM3DS_IO_ERROR;
+    return ROM3DS_OK;
+}
+
 struct model_scan {
     struct listing *listing;
     const char *label;
@@ -389,7 +407,8 @@ static int scan_archive_entry(const darc_entry *entry, void *user)
     if (entry->is_directory || entry->size < 4 ||
         (memcmp(data, scan->listing->messages ? "MsgS" :
                       scan->listing->csar ? "CSAR" :
-                      scan->listing->fonts ? "CFNT" : "CGFX", 4) != 0 &&
+                      scan->listing->fonts ? "CFNT" :
+                      scan->listing->icons ? "SMDH" : "CGFX", 4) != 0 &&
          memcmp(data, "darc", 4) != 0))
         return 0;
     length = strlen(scan->label);
@@ -430,6 +449,9 @@ static void scan_models(struct listing *listing, const char *label,
     }
     if (size >= 4 && memcmp(buffer, "darc", 4) == 0) {
         result = darc_list(buffer, size, scan_archive_entry, &scan);
+    } else if (listing->icons) {
+        result = size >= 4 && memcmp(buffer, "SMDH", 4) == 0
+            ? print_icon(listing, label, buffer, size) : ROM3DS_OK;
     } else if (listing->fonts) {
         result = size >= 4 && memcmp(buffer, "CFNT", 4) == 0
             ? print_font(listing, label, buffer, size) : ROM3DS_OK;
@@ -591,6 +613,7 @@ int main(int argc, char **argv)
         strcmp(argv[1], "--messages") != 0 &&
         strcmp(argv[1], "--sound-archives") != 0 &&
         strcmp(argv[1], "--fonts") != 0 &&
+        strcmp(argv[1], "--icons") != 0 &&
         strcmp(argv[1], "--bcres-info") != 0) {
         rom_path = argv[1];
     } else if (argc == 3 && strcmp(argv[1], "--textures") == 0) {
@@ -612,6 +635,10 @@ int main(int argc, char **argv)
     } else if (argc == 3 && strcmp(argv[1], "--sound-archives") == 0) {
         listing.models = 1;
         listing.csar = 1;
+        rom_path = argv[2];
+    } else if (argc == 3 && strcmp(argv[1], "--icons") == 0) {
+        listing.models = 1;
+        listing.icons = 1;
         rom_path = argv[2];
     } else if (argc == 3 && strcmp(argv[1], "--fonts") == 0) {
         listing.models = 1;
