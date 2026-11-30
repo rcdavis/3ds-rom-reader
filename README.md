@@ -263,6 +263,13 @@ archives:
 ./build/viewer-cli/3dsrom-viewer --icons "path/to/game.3ds"
 ```
 
+To list the textures embedded in CGFX containers (`.bcres` files and the `.bin`
+files inside archives), one `label#index` line each:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --cgfx-textures "path/to/game.3ds"
+```
+
 To list the 3D models, the viewer searches every `.bcres` file, and every
 `.arc` and `.zrc` archive (including archives nested inside archives), for
 models:

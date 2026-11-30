@@ -22,7 +22,7 @@
 #endif
 
 #define ERROR_LOG "3dsrom-viewer-error.log"
-#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --messages | --sound-archives | --fonts | --icons | --bcres-info [archive-path]] <unencrypted.3ds>\n"
+#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --messages | --sound-archives | --fonts | --icons | --cgfx-textures | --bcres-info [archive-path]] <unencrypted.3ds>\n"
 #define MAX_TEXTURE_SIZE (UINT64_C(256) << 20)
 #define MAX_CONTAINER_SIZE (UINT64_C(256) << 20)
 #define MAX_ARCHIVE_DEPTH 8
@@ -101,6 +101,7 @@ struct listing {
     int csar;
     int fonts;
     int icons;
+    int cgfx_textures;
     const char *filter;
     int matched;
     rom3ds *rom;
@@ -266,6 +267,27 @@ static rom3ds_result describe_bcres(struct listing *listing, const char *label,
         print.type = (bcres_type)type;
         if (info.counts[type])
             result = bcres_list(buffer, size, print.type, print_object, &print);
+    }
+    return result;
+}
+
+/* Prints every texture embedded in a CGFX container (.bcres or .bin). */
+static rom3ds_result print_cgfx_textures(struct listing *listing, const char *label,
+                                         const unsigned char *buffer, size_t size)
+{
+    bcres_info counts;
+    bctex_info info;
+    uint32_t i;
+    rom3ds_result result = bcres_parse(buffer, size, &counts);
+
+    for (i = 0; result == ROM3DS_OK && i < counts.counts[BCRES_TEXTURES] &&
+                listing->error == ROM3DS_OK; ++i) {
+        result = bctex_parse_index(buffer, size, i, &info);
+        if (result != ROM3DS_OK) break;
+        printf("%s#%u %ux%u %s mips=%u name=", label, i, info.width, info.height,
+               bctex_format_name(info.format), info.mip_levels);
+        print_name(info.name);
+        if (putchar('\n') == EOF) listing->error = ROM3DS_IO_ERROR;
     }
     return result;
 }
@@ -449,6 +471,8 @@ static void scan_models(struct listing *listing, const char *label,
     }
     if (size >= 4 && memcmp(buffer, "darc", 4) == 0) {
         result = darc_list(buffer, size, scan_archive_entry, &scan);
+    } else if (listing->cgfx_textures) {
+        result = print_cgfx_textures(listing, label, buffer, size);
     } else if (listing->icons) {
         result = size >= 4 && memcmp(buffer, "SMDH", 4) == 0
             ? print_icon(listing, label, buffer, size) : ROM3DS_OK;
@@ -614,6 +638,7 @@ int main(int argc, char **argv)
         strcmp(argv[1], "--sound-archives") != 0 &&
         strcmp(argv[1], "--fonts") != 0 &&
         strcmp(argv[1], "--icons") != 0 &&
+        strcmp(argv[1], "--cgfx-textures") != 0 &&
         strcmp(argv[1], "--bcres-info") != 0) {
         rom_path = argv[1];
     } else if (argc == 3 && strcmp(argv[1], "--textures") == 0) {
@@ -635,6 +660,10 @@ int main(int argc, char **argv)
     } else if (argc == 3 && strcmp(argv[1], "--sound-archives") == 0) {
         listing.models = 1;
         listing.csar = 1;
+        rom_path = argv[2];
+    } else if (argc == 3 && strcmp(argv[1], "--cgfx-textures") == 0) {
+        listing.models = 1;
+        listing.cgfx_textures = 1;
         rom_path = argv[2];
     } else if (argc == 3 && strcmp(argv[1], "--icons") == 0) {
         listing.models = 1;
