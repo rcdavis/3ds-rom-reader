@@ -1,6 +1,8 @@
 #include "3dsarc.h"
 #include "3dsbcres.h"
+#include "3dsbctex.h"
 #include "archive_fixture.h"
+#include "bctex_fixture.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -148,13 +150,13 @@ static void test_models(void)
     CHECK(calls == 0);
 
     memcpy(copy, b, sizeof(b));
-    memcpy(copy + 0x74, "TXOB", 4);
+    memcpy(copy + 0xcc, "TXOB", 4);
     CHECK(bcres_list_models(copy, sizeof(copy), name_is_mdl, &calls) == ROM3DS_INVALID_FORMAT);
     memcpy(copy, b, sizeof(b));
-    copy[0x83] = 'x';
+    copy[0xdb] = 'x';
     CHECK(bcres_list_models(copy, sizeof(copy), name_is_mdl, &calls) == ROM3DS_INVALID_FORMAT);
     memcpy(copy, b, sizeof(b));
-    arc_put32(copy + 0x38, 2);
+    arc_put32(copy + 0xa4, 2);
     CHECK(bcres_list_models(copy, sizeof(copy), name_is_mdl, &calls) == ROM3DS_INVALID_FORMAT);
     CHECK(bcres_list_models(NULL, 0, name_is_mdl, &calls) == ROM3DS_INVALID_ARGUMENT);
     for (i = 0; i < sizeof(b); ++i) {
@@ -163,8 +165,50 @@ static void test_models(void)
     }
 }
 
+static int count_names(const char *name, void *user)
+{
+    (void)name;
+    ++*(int *)user;
+    return 0;
+}
+
+static void test_parse(void)
+{
+    unsigned char model[MODEL_FIXTURE_SIZE], copy[MODEL_FIXTURE_SIZE];
+    unsigned char texture[BCTEX_FIXTURE_SIZE];
+    bcres_info info;
+    bctex_info tex;
+    int calls = 0, type;
+
+    model_fixture(model);
+    CHECK(bcres_parse(model, sizeof(model), &info) == ROM3DS_OK);
+    for (type = 0; type < BCRES_TYPE_COUNT; ++type)
+        CHECK(info.counts[type] == (type == BCRES_MODELS ? 1u : 0u));
+    CHECK(bcres_list(model, sizeof(model), BCRES_MODELS, name_is_mdl, &calls) == ROM3DS_OK);
+    CHECK(bcres_list(model, sizeof(model), BCRES_TEXTURES, count_names, &calls) == ROM3DS_OK);
+    CHECK(calls == 1);
+    CHECK(bcres_list(model, sizeof(model), BCRES_TYPE_COUNT, count_names, &calls)
+          == ROM3DS_INVALID_ARGUMENT);
+    CHECK(strcmp(bcres_type_name(BCRES_EMITTERS), "emitters") == 0);
+
+    /* A dictionary other than the models must be validated too. */
+    memcpy(copy, model, sizeof(model));
+    arc_put32(copy + 0x24, 1);
+    arc_put32(copy + 0x28, 0x70);
+    CHECK(bcres_parse(copy, sizeof(copy), &info) == ROM3DS_INVALID_FORMAT);
+    CHECK(info.counts[BCRES_MODELS] == 0);
+
+    bctex_fixture(texture);
+    CHECK(bcres_parse(texture, sizeof(texture), &info) == ROM3DS_OK);
+    CHECK(info.counts[BCRES_TEXTURES] == 1 && info.counts[BCRES_MODELS] == 0);
+    CHECK(bctex_parse_index(texture, sizeof(texture), 0, &tex) == ROM3DS_OK);
+    CHECK(tex.width == 8);
+    CHECK(bctex_parse_index(texture, sizeof(texture), 1, &tex) == ROM3DS_INVALID_FORMAT);
+}
+
 int main(void)
 {
+    test_parse();
     test_darc();
     test_lz11();
     test_models();

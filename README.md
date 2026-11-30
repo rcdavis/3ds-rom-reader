@@ -77,8 +77,10 @@ if (bctex_parse(buffer, size, &info) == ROM3DS_OK)
 a pointer to the raw pixel data (`data`, `data_size`). `name` and `data` point
 into your buffer, so keep it alive while using them. The pixel data is not
 decoded: it remains in the console's 8x8 tiled layout, with ETC1/ETC1A4 data
-still compressed. Only the first texture of a file is described
-(`texture_count` reports how many it declares). Malformed or truncated input
+still compressed. `bctex_parse` describes the first texture of a file
+(`texture_count` reports how many it declares) and `bctex_parse_index` any
+other, such as the textures inside a `.bcres`. For a cube map, `face_count` is
+6 and `data` points to the first face. Malformed or truncated input
 returns `ROM3DS_INVALID_FORMAT`.
 
 ## Archives and models
@@ -89,9 +91,25 @@ to the archive root) and the offset and size of each file within the buffer.
 `lz11_decompress` unpacks a `.zrc` (LZ11) file into a `malloc`ed buffer, which
 is usually a DARC archive.
 
-`3dsbcres.h` lists the models of a `.bcres` file (a little-endian CGFX
-container, also found with other extensions) with `bcres_list_models`. Only the
-model names are read; model geometry is not parsed. All functions return
+`3dsbcres.h` parses a `.bcres` file (a little-endian CGFX container, also found
+with other extensions) already in memory. `bcres_parse` validates the header
+and every object dictionary and reports how many objects of each `bcres_type`
+it holds (models, textures, LUTs, shaders, cameras, lights, fogs, scenes,
+animations, emitters, and so on); `bcres_list` calls back with the name of each
+object of one type, and `bcres_list_models` is shorthand for models:
+
+```c
+#include <3dsbcres.h>
+
+bcres_info info;
+if (bcres_parse(buffer, size, &info) == ROM3DS_OK)
+    printf("%u models, %u textures\n", info.counts[BCRES_MODELS],
+           info.counts[BCRES_TEXTURES]);
+```
+
+Only names and counts are read; object contents such as model geometry are not
+decoded. Textures embedded in a container can be described with
+`bctex_parse_index` from `3dsbctex.h` (see below). All functions return
 `ROM3DS_INVALID_FORMAT` for malformed or truncated input.
 
 For local development, run `cmake -S . -B build`, `cmake --build build`, and

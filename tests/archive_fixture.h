@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#define MODEL_FIXTURE_SIZE 0x84
+#define MODEL_FIXTURE_SIZE 0xdc
 
 static void arc_put32(unsigned char *p, uint32_t n)
 {
@@ -24,16 +24,17 @@ static void model_fixture(unsigned char *b)
     arc_put32(b + 0xc, MODEL_FIXTURE_SIZE);
     arc_put32(b + 0x10, 1);
     memcpy(b + 0x14, "DATA", 4);
-    arc_put32(b + 0x18, 0x6c);
+    arc_put32(b + 0x18, 0x88);
     arc_put32(b + 0x1c, 1);
-    arc_put32(b + 0x20, 0x10);
-    memcpy(b + 0x30, "DICT", 4);
-    arc_put32(b + 0x34, 0x34);
-    arc_put32(b + 0x38, 1);
-    arc_put32(b + 0x58, 0x18);
-    memcpy(b + 0x74, "CMDL", 4);
-    arc_put32(b + 0x7c, 4);
-    memcpy(b + 0x80, "Mdl", 4);
+    arc_put32(b + 0x20, 0x7c);
+    memcpy(b + 0x9c, "DICT", 4);
+    arc_put32(b + 0xa0, 0x34);
+    arc_put32(b + 0xa4, 1);
+    arc_put32(b + 0xc0, 0x18);
+    arc_put32(b + 0xc4, 4);
+    memcpy(b + 0xcc, "CMDL", 4);
+    arc_put32(b + 0xd4, 4);
+    memcpy(b + 0xd8, "Mdl", 4);
 }
 
 static size_t arc_name(unsigned char *p, const char *name)

@@ -152,8 +152,8 @@ static void texture_info_fixture(const char *path)
 static void models_fixture(const char *path)
 {
     static const char *const names[] = {"model.bcres", "pack.arc", "pack.zrc", "bad.arc"};
-    unsigned char table[0x100] = {0}, data[0x400] = {0}, value[8] = {0};
-    unsigned char model[MODEL_FIXTURE_SIZE], inner[0x200] = {0}, outer[0x400] = {0};
+    unsigned char table[0x100] = {0}, data[0x800] = {0}, value[8] = {0};
+    unsigned char model[MODEL_FIXTURE_SIZE], inner[0x400] = {0}, outer[0x600] = {0};
     size_t sizes[4], offsets[4], entry = 0, used = 0, i, inner_size, outer_size;
     long level3 = 0x1400;
     FILE *f;
@@ -167,9 +167,9 @@ static void models_fixture(const char *path)
     sizes[3] = 5;
     memcpy(data, model, sizes[0]);
     offsets[0] = 0;
-    memcpy(data + 0x100, outer, outer_size);
-    offsets[1] = 0x100;
-    offsets[2] = 0x100 + ((outer_size + 15) & ~(size_t)15);
+    memcpy(data + 0x200, outer, outer_size);
+    offsets[1] = 0x200;
+    offsets[2] = 0x200 + ((outer_size + 15) & ~(size_t)15);
     sizes[2] = lz11_literal(data + offsets[2], outer, outer_size);
     offsets[3] = offsets[2] + ((sizes[2] + 15) & ~(size_t)15);
     memcpy(data + offsets[3], "hello", 5);
