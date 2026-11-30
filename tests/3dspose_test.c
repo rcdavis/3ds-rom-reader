@@ -224,6 +224,23 @@ static void test_pose(void)
     CHECK(near(world[1][0], -1.0f) && near(world[1][5], -1.0f));
     CHECK(near(world[1][3], 3.0f) && near(world[1][7], 1.0f));
 
+    {
+        int32_t bindings[2];
+        float bworld[2][12], bskin[2][12], uworld[2][12], uskin[2][12];
+        int i;
+        CHECK(pose_bind(&model, &anim, bindings) == ROM3DS_OK);
+        CHECK(bindings[0] >= 0 && bindings[1] >= 0 && bindings[0] != bindings[1]);
+        CHECK(pose_evaluate(&model, &anim, 1.5f, uworld, uskin) == ROM3DS_OK);
+        CHECK(pose_evaluate_bound(&model, &anim, bindings, 1.5f, bworld, bskin) == ROM3DS_OK);
+        for (i = 0; i < 12; ++i)
+            CHECK(near(uworld[1][i], bworld[1][i]) && near(uskin[1][i], bskin[1][i]));
+        bindings[1] = -1;
+        CHECK(pose_evaluate_bound(&model, &anim, bindings, 3.0f, bworld, NULL) == ROM3DS_OK);
+        CHECK(near(bworld[1][0], 0.0f) && near(bworld[1][3], 3.0f));
+        CHECK(pose_bind(&model, NULL, bindings) == ROM3DS_INVALID_ARGUMENT);
+        CHECK(pose_evaluate_bound(&model, &anim, NULL, 0.0f, bworld, NULL) ==
+              ROM3DS_INVALID_ARGUMENT);
+    }
     CHECK(pose_evaluate(&model, NULL, 0.0f, NULL, NULL) == ROM3DS_INVALID_ARGUMENT);
     memset(&model, 0, sizeof model);
     CHECK(pose_evaluate(&model, NULL, 0.0f, world, NULL) == ROM3DS_INVALID_ARGUMENT);

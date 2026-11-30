@@ -47,12 +47,12 @@ static void compose(const float rotation[9], const float scale[3],
     }
 }
 
-static int find_element(const canm_animation *anim, const char *name, canm_element *out,
-                        uint32_t *index)
+static int find_element(const canm_animation *anim, const char *name, uint32_t *index)
 {
     uint32_t i;
+    canm_element element;
     for (i = 0; i < anim->element_count; ++i) {
-        if (canm_get_element(anim, i, out) == ROM3DS_OK && strcmp(out->name, name) == 0) {
+        if (canm_get_element(anim, i, &element) == ROM3DS_OK && strcmp(element.name, name) == 0) {
             *index = i;
             return 1;
         }
@@ -60,12 +60,13 @@ static int find_element(const canm_animation *anim, const char *name, canm_eleme
     return 0;
 }
 
-static void local_matrix(const cmdl_bone *bone, const canm_animation *anim, float frame,
-                         float out[12])
+/* `element_index` is the bone's element in `anim`, or -1 for none. */
+static void local_matrix(const cmdl_bone *bone, const canm_animation *anim,
+                         int32_t element_index, float frame, float out[12])
 {
     float scale[3], angles[3], translation[3], rotation[9], v;
     canm_element element;
-    uint32_t index, i;
+    uint32_t index = (uint32_t)element_index, i;
     int have_quaternion = 0;
     float quaternion[4];
 
@@ -73,7 +74,7 @@ static void local_matrix(const cmdl_bone *bone, const canm_animation *anim, floa
     memcpy(angles, bone->rotation, sizeof angles);
     memcpy(translation, bone->translation, sizeof translation);
 
-    if (anim && find_element(anim, bone->name, &element, &index)) {
+    if (anim && element_index >= 0 && canm_get_element(anim, index, &element) == ROM3DS_OK) {
         if (element.primitive == CANM_TRANSFORM) {
             canm_curve curve;
             for (i = 0; i < 3; ++i) {
@@ -114,22 +115,60 @@ float pose_wrap_frame(const canm_animation *anim, float frame)
     return frame < 0.0f ? frame + count : frame;
 }
 
-rom3ds_result pose_evaluate(const cmdl_model *model, const canm_animation *anim,
-                            float frame, float (*world)[12], float (*skin)[12])
+rom3ds_result pose_bind(const cmdl_model *model, const canm_animation *anim,
+                        int32_t *bindings)
 {
     uint32_t i;
 
-    frame = pose_wrap_frame(anim, frame);
+    if (!model || !anim || !bindings || model->bone_count == 0)
+        return ROM3DS_INVALID_ARGUMENT;
+    for (i = 0; i < model->bone_count; ++i) {
+        cmdl_bone bone;
+        uint32_t index;
+        rom3ds_result result = cmdl_get_bone(model, i, &bone);
+        if (result != ROM3DS_OK) return result;
+        bindings[i] = find_element(anim, bone.name, &index) ? (int32_t)index : -1;
+    }
+    return ROM3DS_OK;
+}
+
+static rom3ds_result evaluate(const cmdl_model *model, const canm_animation *anim,
+                              const int32_t *bindings, float frame, float (*world)[12],
+                              float (*skin)[12])
+{
+    uint32_t i;
+
     if (!model || !world || model->bone_count == 0) return ROM3DS_INVALID_ARGUMENT;
+    frame = pose_wrap_frame(anim, frame);
     for (i = 0; i < model->bone_count; ++i) {
         cmdl_bone bone;
         float local[12];
+        int32_t element = -1;
         rom3ds_result result = cmdl_get_bone(model, i, &bone);
         if (result != ROM3DS_OK) return result;
-        local_matrix(&bone, anim, frame, local);
+        if (anim) {
+            uint32_t found;
+            if (bindings) element = bindings[i];
+            else if (find_element(anim, bone.name, &found)) element = (int32_t)found;
+        }
+        local_matrix(&bone, anim, element, frame, local);
         if (bone.parent < 0) memcpy(world[i], local, sizeof local);
         else multiply(world[bone.parent], local, world[i]);
         if (skin) multiply(world[i], bone.inverse_bind, skin[i]);
     }
     return ROM3DS_OK;
+}
+
+rom3ds_result pose_evaluate(const cmdl_model *model, const canm_animation *anim,
+                            float frame, float (*world)[12], float (*skin)[12])
+{
+    return evaluate(model, anim, NULL, frame, world, skin);
+}
+
+rom3ds_result pose_evaluate_bound(const cmdl_model *model, const canm_animation *anim,
+                                  const int32_t *bindings, float frame,
+                                  float (*world)[12], float (*skin)[12])
+{
+    if (!anim || !bindings) return ROM3DS_INVALID_ARGUMENT;
+    return evaluate(model, anim, bindings, frame, world, skin);
 }

@@ -283,6 +283,15 @@ ignored, since it does not match the data. The frame is first mapped onto the
 animation's range with `pose_wrap_frame` (clamped if the animation plays once,
 wrapped if it loops), so a running time can be passed directly.
 
+Matching bones to elements by name costs bone count times element count per
+call. For playback, resolve it once and reuse it:
+
+```c
+int32_t *bindings = malloc(model.bone_count * sizeof *bindings);
+pose_bind(&model, &anim, bindings);                 /* element index or -1 per bone */
+pose_evaluate_bound(&model, &anim, bindings, frame, world, skin);
+```
+
 ## CLI viewer
 
 Build the project as above, then list all files in the application RomFS:

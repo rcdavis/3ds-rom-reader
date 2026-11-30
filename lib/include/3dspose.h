@@ -36,11 +36,28 @@ float pose_wrap_frame(const canm_animation *anim, float frame);
  * `frame` is first mapped with pose_wrap_frame, so it may be a running time.
  *
  * Bones are matched to elements by name, so this takes time proportional to
- * bone_count * element_count. Returns ROM3DS_INVALID_ARGUMENT if the model
+ * bone_count * element_count; for playback resolve the matches once with
+ * pose_bind and use pose_evaluate_bound. Returns ROM3DS_INVALID_ARGUMENT if the model
  * has no skeleton or `world` is NULL.
  */
 rom3ds_result pose_evaluate(const cmdl_model *model, const canm_animation *anim,
                             float frame, float (*world)[12], float (*skin)[12]);
+
+/*
+ * Resolves, for each bone of `model`, the index of the same-named element of
+ * `anim`, or -1 if there is none. `bindings` must hold bone_count entries. The
+ * result is only valid for this model/animation pair.
+ */
+rom3ds_result pose_bind(const cmdl_model *model, const canm_animation *anim,
+                        int32_t *bindings);
+
+/*
+ * Same as pose_evaluate, but takes the bone-to-element indices from pose_bind
+ * instead of matching names. `anim` and `bindings` must not be NULL.
+ */
+rom3ds_result pose_evaluate_bound(const cmdl_model *model, const canm_animation *anim,
+                                  const int32_t *bindings, float frame,
+                                  float (*world)[12], float (*skin)[12]);
 
 #ifdef __cplusplus
 }
