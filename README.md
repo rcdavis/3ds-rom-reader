@@ -132,6 +132,22 @@ if (bcstm_parse(buffer, size, &info) == ROM3DS_OK)
 audio is not decoded. Other sound formats (CSAR `.snd`, `.moflex`) are not
 supported.
 
+## MSBT messages
+
+`3dsmsbt.h` parses the game's `msg_*.bin` text files (`MsgStdBn`). They are
+found inside archives, so extract one first (see "Archives and models").
+
+```c
+msbt_info info;
+if (msbt_parse(buffer, size, &info) == ROM3DS_OK) {
+    char text[256];
+    msbt_message(&info, 0, text, sizeof(text), NULL);  /* UTF-8 */
+    msbt_labels(&info, on_label, NULL);                /* label -> index */
+}
+```
+
+Control tags are written as `{group.type}` and their parameters are dropped.
+
 ## CLI viewer
 
 Build the project as above, then list all files in the application RomFS:
@@ -164,6 +180,14 @@ rate, channel count, frame count, and whether it loops:
 ./build/viewer-cli/3dsrom-viewer --sounds "path/to/game.3ds"
 ./build/viewer-cli/3dsrom-viewer --sound-info "path/to/game.3ds"
 # /us/sound/stream/MA01.bcstm DSP-ADPCM 32000Hz channels=2 frames=... loop=yes
+```
+
+To print every message, the viewer searches the archives for `MsgStdBn` files
+and prints `file-label message-label<TAB>text`, with newlines shown as `\n`:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --messages "path/to/game.3ds"
+# /us/0.arc!resident/03.bin Cps_001	Dash ch. shot
 ```
 
 To list the 3D models, the viewer searches every `.bcres` file, and every

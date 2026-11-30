@@ -1,6 +1,7 @@
 #include "3dsarc.h"
 #include "3dsbcres.h"
 #include "3dsbcstm.h"
+#include "3dsmsbt.h"
 #include "3dsbctex.h"
 #include "3dsrom.h"
 
@@ -18,7 +19,7 @@
 #endif
 
 #define ERROR_LOG "3dsrom-viewer-error.log"
-#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --bcres-info [archive-path]] <unencrypted.3ds>\n"
+#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --messages | --bcres-info [archive-path]] <unencrypted.3ds>\n"
 #define MAX_TEXTURE_SIZE (UINT64_C(256) << 20)
 #define MAX_CONTAINER_SIZE (UINT64_C(256) << 20)
 #define MAX_ARCHIVE_DEPTH 8
@@ -93,6 +94,7 @@ struct listing {
     int sound_info;
     int models;
     int bcres_info;
+    int messages;
     const char *filter;
     int matched;
     rom3ds *rom;
@@ -262,6 +264,53 @@ static rom3ds_result describe_bcres(struct listing *listing, const char *label,
     return result;
 }
 
+static void print_text(const char *text)
+{
+    for (; *text; ++text) {
+        if (*text == '\n') fputs("\\n", stdout);
+        else putchar((unsigned char)*text < 0x20 || *text == 0x7f ? '?' : *text);
+    }
+}
+
+struct message_print {
+    struct listing *listing;
+    const msbt_info *info;
+    const char *label;
+};
+
+static int print_message(const char *name, size_t length, uint32_t index, void *user)
+{
+    const struct message_print *print = user;
+    size_t needed;
+    char *text;
+    rom3ds_result result = msbt_message(print->info, index, NULL, 0, &needed);
+
+    if (result != ROM3DS_OK || needed > SIZE_MAX - 1 ||
+        !(text = malloc(needed + 1))) {
+        print->listing->error = result == ROM3DS_OK ? ROM3DS_OUT_OF_MEMORY : result;
+        return 1;
+    }
+    msbt_message(print->info, index, text, needed + 1, NULL);
+    printf("%s %.*s\t", print->label, (int)length, name);
+    print_text(text);
+    if (putchar('\n') == EOF) print->listing->error = ROM3DS_IO_ERROR;
+    free(text);
+    return print->listing->error != ROM3DS_OK;
+}
+
+static rom3ds_result print_messages(struct listing *listing, const char *label,
+                                    const unsigned char *buffer, size_t size)
+{
+    msbt_info info;
+    struct message_print print;
+    rom3ds_result result = msbt_parse(buffer, size, &info);
+
+    print.listing = listing;
+    print.info = &info;
+    print.label = label;
+    return result == ROM3DS_OK ? msbt_labels(&info, print_message, &print) : result;
+}
+
 struct model_scan {
     struct listing *listing;
     const char *label;
@@ -289,7 +338,8 @@ static int scan_archive_entry(const darc_entry *entry, void *user)
     char *label;
 
     if (entry->is_directory || entry->size < 4 ||
-        (memcmp(data, "CGFX", 4) != 0 && memcmp(data, "darc", 4) != 0))
+        (memcmp(data, scan->listing->messages ? "MsgS" : "CGFX", 4) != 0 &&
+         memcmp(data, "darc", 4) != 0))
         return 0;
     length = strlen(scan->label);
     label_size = strlen(entry->path);
@@ -329,6 +379,9 @@ static void scan_models(struct listing *listing, const char *label,
     }
     if (size >= 4 && memcmp(buffer, "darc", 4) == 0) {
         result = darc_list(buffer, size, scan_archive_entry, &scan);
+    } else if (listing->messages) {
+        result = size >= 4 && memcmp(buffer, "MsgS", 4) == 0
+            ? print_messages(listing, label, buffer, size) : ROM3DS_OK;
     } else if (listing->bcres_info) {
         result = describe_bcres(listing, label, buffer, size);
     } else {
@@ -478,6 +531,7 @@ int main(int argc, char **argv)
         strcmp(argv[1], "--models") != 0 &&
         strcmp(argv[1], "--sounds") != 0 &&
         strcmp(argv[1], "--sound-info") != 0 &&
+        strcmp(argv[1], "--messages") != 0 &&
         strcmp(argv[1], "--bcres-info") != 0) {
         rom_path = argv[1];
     } else if (argc == 3 && strcmp(argv[1], "--textures") == 0) {
@@ -491,6 +545,10 @@ int main(int argc, char **argv)
         rom_path = argv[2];
     } else if (argc == 3 && strcmp(argv[1], "--sound-info") == 0) {
         listing.sound_info = 1;
+        rom_path = argv[2];
+    } else if (argc == 3 && strcmp(argv[1], "--messages") == 0) {
+        listing.models = 1;
+        listing.messages = 1;
         rom_path = argv[2];
     } else if (argc == 3 && strcmp(argv[1], "--models") == 0) {
         listing.models = 1;
