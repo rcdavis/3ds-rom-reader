@@ -10,7 +10,7 @@
     fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); exit(1); \
 } } while (0)
 
-#define FIXTURE_SIZE 0x3b8
+#define FIXTURE_SIZE 0x5e4
 #define OBJECT 0xe0
 #define MESH 0x1c4
 #define MATERIALS 0x1ec
@@ -24,6 +24,11 @@
 #define ATTRIBUTES 0x2dc
 #define VERTICES 0x34c
 #define FIXED 0x38c
+#define SKELETON 0x3b8
+#define BONE_DICT 0x3e4
+#define BONES 0x420
+#define BONE_SIZE 0xe0
+#define MESH_ARRAY 0x5e0
 
 struct walk {
     rom3ds *rom;
@@ -72,8 +77,9 @@ static void attribute(unsigned char *b, uint32_t at, uint32_t usage, uint32_t gl
 }
 
 /*
- * One model with a mesh, a shape and a material. The shape has a submesh with
- * two bones and one index buffer (two triangles over four vertices), an
+ * One model with a two bone skeleton (the second bone is a child of the
+ * first), a mesh, a shape and a material. The shape has a submesh with a bone
+ * table and one index buffer (two triangles over four vertices), an
  * interleaved buffer (float position, short texture coordinates, stride 16)
  * and a fixed three component normal.
  */
@@ -97,15 +103,18 @@ static void fixture(unsigned char *b)
     memcpy(b + 0xc8, "Model", 6);
     memcpy(b + 0xce, "Mesh", 5);
     memcpy(b + 0xd3, "Mat", 4);
+    memcpy(b + 0xd7, "Root", 5);
+    memcpy(b + 0xdc, "Arm", 4);
 
     memcpy(b + OBJECT + 4, "CMDL", 4);
     put32(b + OBJECT, 0x40000092);
     ref(b, OBJECT + 0xc, 0xc8);
     for (i = 0; i < 3; ++i) putf(b + OBJECT + 0x30 + i * 4, 1.0f + (float)i);
-    list(b, OBJECT + 0xb4, 1, 0x1c0, MESH, 0);
+    list(b, OBJECT + 0xb4, 1, MESH_ARRAY, MESH, 0);
     put32(b + OBJECT + 0xbc, 1);
     ref(b, OBJECT + 0xc0, MATERIALS);
     list(b, OBJECT + 0xc4, 1, 0x218, SHAPE, 0);
+    ref(b, OBJECT + 0xe0, SKELETON);
 
     memcpy(b + MESH + 4, "SOBJ", 4);
     ref(b, MESH + 0xc, 0xce);
@@ -128,8 +137,8 @@ static void fixture(unsigned char *b)
 
     put32(b + SUBMESH, 2);
     ref(b, SUBMESH + 4, 0x274);
-    put32(b + 0x274, 7);
-    put32(b + 0x278, 9);
+    put32(b + 0x274, 1);
+    put32(b + 0x278, 0);
     put32(b + SUBMESH + 8, CMDL_SKINNING_RIGID);
     list(b, SUBMESH + 0xc, 1, 0x27c, FACE, 0);
     list(b, FACE, 1, 0x288, DESCRIPTOR, 0);
@@ -164,6 +173,39 @@ static void fixture(unsigned char *b)
     putf(b + 0x3ac, 0.0f);
     putf(b + 0x3b0, 1.0f);
     putf(b + 0x3b4, 0.0f);
+
+    memcpy(b + SKELETON + 4, "SOBJ", 4);
+    put32(b + SKELETON + 0x18, 2);
+    ref(b, SKELETON + 0x1c, BONE_DICT);
+    ref(b, SKELETON + 0x20, BONES);
+    put32(b + SKELETON + 0x28, CMDL_SCALING_SOFTIMAGE);
+    memcpy(b + BONE_DICT, "DICT", 4);
+    put32(b + BONE_DICT + 8, 2);
+    for (i = 0; i < 2; ++i) {
+        unsigned char *bone = b + BONES + i * BONE_SIZE;
+        unsigned j;
+        ref(b, BONE_DICT + 0x1c + i * 16 + 8, i ? 0xdc : 0xd7);
+        ref(b, BONE_DICT + 0x1c + i * 16 + 0xc, BONES + i * BONE_SIZE);
+        ref(b, BONES + i * BONE_SIZE, i ? 0xdc : 0xd7);
+        put32(bone + 4, 0x19f + i);
+        put32(bone + 8, i);
+        put32(bone + 0xc, i ? 0 : 0xffffffffu);
+        for (j = 0; j < 3; ++j) {
+            putf(bone + 0x20 + j * 4, 1.0f);
+            putf(bone + 0x2c + j * 4, 0.5f * (float)j);
+        }
+        putf(bone + 0x38 + 4, (float)i * 2);
+        /* local, world and inverse bind: identity, translated by (i, 0, 0) */
+        for (j = 0; j < 3; ++j) {
+            putf(bone + 0x44 + j * 20, 1.0f);
+            putf(bone + 0x74 + j * 20, 1.0f);
+            putf(bone + 0xa4 + j * 20, 1.0f);
+        }
+        putf(bone + 0x44 + 12, (float)i);
+        putf(bone + 0x74 + 12, (float)i);
+        putf(bone + 0xa4 + 12, -(float)i);
+        put32(bone + 0xd4, i * 2);
+    }
 }
 
 static void test_fixture(void)
@@ -171,6 +213,7 @@ static void test_fixture(void)
     static unsigned char b[FIXTURE_SIZE];
     cmdl_model model;
     cmdl_mesh mesh;
+    cmdl_bone bone;
     cmdl_shape shape;
     cmdl_submesh submesh;
     cmdl_index_buffer ib;
@@ -183,6 +226,17 @@ static void test_fixture(void)
     CHECK(strcmp(model.name, "Model") == 0);
     CHECK(model.flags == 0x40000092 && model.scale[2] == 3.0f);
     CHECK(model.mesh_count == 1 && model.shape_count == 1 && model.material_count == 1);
+    CHECK(model.bone_count == 2 && model.scaling_rule == CMDL_SCALING_SOFTIMAGE);
+
+    CHECK(cmdl_get_bone(&model, 0, &bone) == ROM3DS_OK);
+    CHECK(strcmp(bone.name, "Root") == 0 && bone.parent == -1 && bone.flags == 0x19f);
+    CHECK(bone.billboard == 0 && bone.scale[2] == 1.0f && bone.rotation[2] == 1.0f);
+    CHECK(bone.local[0] == 1.0f && bone.local[5] == 1.0f && bone.local[10] == 1.0f);
+    CHECK(cmdl_get_bone(&model, 1, &bone) == ROM3DS_OK);
+    CHECK(strcmp(bone.name, "Arm") == 0 && bone.parent == 0 && bone.billboard == 2);
+    CHECK(bone.translation[1] == 2.0f && bone.local[3] == 1.0f);
+    CHECK(bone.world[3] == 1.0f && bone.inverse_bind[3] == -1.0f);
+    CHECK(cmdl_get_bone(&model, 2, &bone) == ROM3DS_INVALID_ARGUMENT);
 
     CHECK(cmdl_get_mesh(&model, 0, &mesh) == ROM3DS_OK);
     CHECK(strcmp(mesh.name, "Mesh") == 0 && strcmp(mesh.material_name, "Mat") == 0);
@@ -196,7 +250,7 @@ static void test_fixture(void)
 
     CHECK(cmdl_get_submesh(&model, 0, 0, &submesh) == ROM3DS_OK);
     CHECK(submesh.skinning == CMDL_SKINNING_RIGID && submesh.bone_count == 2);
-    CHECK(cmdl_submesh_bone(&submesh, 0) == 7 && cmdl_submesh_bone(&submesh, 1) == 9);
+    CHECK(cmdl_submesh_bone(&submesh, 0) == 1 && cmdl_submesh_bone(&submesh, 1) == 0);
     CHECK(submesh.index_buffer_count == 1);
     CHECK(cmdl_get_index_buffer(&model, 0, 0, 0, &ib) == ROM3DS_OK);
     CHECK(ib.format == CMDL_INDEX_UBYTE && ib.count == 6);
@@ -224,6 +278,12 @@ static void test_fixture(void)
 
     for (i = 0; i < sizeof b; ++i)
         CHECK(cmdl_open(b, i, 0, &model) == ROM3DS_INVALID_FORMAT);
+
+    /* Without the skeleton flag the skeleton is not looked at. */
+    put32(b + OBJECT, 0x40000012);
+    put32(b + OBJECT + 0xe0, 0x7fffffff);
+    CHECK(cmdl_open(b, sizeof b, 0, &model) == ROM3DS_OK && model.bone_count == 0);
+    CHECK(cmdl_get_bone(&model, 0, &bone) == ROM3DS_INVALID_ARGUMENT);
 }
 
 /* Applies `set` to a fresh fixture and expects cmdl_open to reject it. */
@@ -272,6 +332,19 @@ static void test_corruption(void)
     reject(FIXED + 0x1c, 0x1000, 4);
     reject(MATERIALS + 8, 2, 4);
     reject(0x9c, 0, 4);
+    reject(0x274, 2, 4);
+    reject(OBJECT + 0xe0, 0x7fffffff, 4);
+    reject(SKELETON + 4, 0, 4);
+    reject(SKELETON + 0x18, 3, 4);
+    reject(SKELETON + 0x18, 0x40000000, 4);
+    reject(SKELETON + 0x28, 3, 4);
+    reject(BONE_DICT, 0, 4);
+    reject(BONES, 0x7fffffff, 4);
+    reject(BONES + BONE_SIZE + 8, 5, 4);
+    reject(BONES + BONE_SIZE + 0xc, 1, 4);
+    reject(BONES + BONE_SIZE + 0xc, 0xffffffffu, 4);
+    reject(BONES + 0xc, 0, 4);
+    reject(BONES + 0xd4, 7, 4);
 }
 
 struct scan {

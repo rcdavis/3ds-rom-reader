@@ -215,12 +215,20 @@ if (cmdl_open(buffer, size, 0, &model) == ROM3DS_OK) {
     cmdl_get_vertex_buffer(&model, 0, 0, &vb);  /* attributes: usage, format, offset */
     float position[4];
     cmdl_read_attribute(&vb, &vb.attributes[0], 0, position);
+
+    cmdl_bone bone;
+    cmdl_get_bone(&model, 0, &bone);            /* name, parent, TRS, matrices */
 }
 ```
 
-Meshes, shapes, submeshes, index buffers (triangle lists) and interleaved or
-fixed vertex attributes are supported. Skeletons, material contents and
-animations are not parsed.
+Meshes, shapes, submeshes, index buffers (triangle lists), interleaved or
+fixed vertex attributes and skeletons (`model.bone_count` bones, bone 0 being
+the root and every parent coming before its children) are supported. A
+submesh's bone table maps the bone indices in vertex data to skeleton bones.
+Bone matrices are returned as stored (3x4, row-major): with the Softimage
+scaling rule used by this ROM the world matrix is not simply the parent's
+world matrix times the local one. Material contents and animations are not
+parsed.
 
 ## CLI viewer
 
@@ -292,8 +300,9 @@ files inside archives), one `label#index` line each:
 ./build/viewer-cli/3dsrom-viewer --cgfx-textures "path/to/game.3ds"
 ```
 
-To list the geometry of every model (meshes, shapes, vertices, triangles), or
-the full detail of the models whose label contains a path:
+To list the geometry of every model (meshes, shapes, bones, vertices,
+triangles), or the full detail, including every bone, of the models whose label
+contains a path:
 
 ```sh
 ./build/viewer-cli/3dsrom-viewer --mesh-info "path/to/game.3ds"

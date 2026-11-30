@@ -19,6 +19,9 @@
 #define SUBMESH_HEADER 0x14
 #define FACE_HEADER 0x8
 #define DESCRIPTOR_HEADER 0x10
+#define SKELETON_HEADER 0x2c
+#define BONE_SIZE 0xe0
+#define MAX_BILLBOARD 6
 
 static uint32_t u32(const unsigned char *p)
 {
@@ -244,6 +247,8 @@ static int read_submesh(const cmdl_model *model, uint64_t shape, uint32_t index,
         if (!resolve(p, size, s + 4, &array) || !fits(array, (uint64_t)sm.bone_count * 4, size))
             return 0;
         sm.bones = p + array;
+        for (i = 0; model->bone_count && i < sm.bone_count; ++i)
+            if (u32(sm.bones + (size_t)i * 4) >= model->bone_count) return 0;
     }
     for (i = 0; i < faces; ++i) {
         if (!list_entry(p, size, s + 0xc, i, &f) || !fits(f, FACE_HEADER, size) ||
@@ -327,6 +332,63 @@ static int read_mesh(const cmdl_model *model, uint32_t index, cmdl_mesh *out)
     return 1;
 }
 
+static int read_bone(const cmdl_model *model, uint32_t index, cmdl_bone *out)
+{
+    const unsigned char *p = model->buffer;
+    size_t size = model->size;
+    cmdl_bone bone;
+    uint64_t entry = model->bones + 0x1c + (uint64_t)index * 16, b;
+    uint32_t parent, i;
+
+    if (!resolve(p, size, entry + 0xc, &b) || !fits(b, BONE_SIZE, size) ||
+        !string_at(p, size, b, &bone.name) || u32(p + b + 8) != index)
+        return 0;
+    parent = u32(p + b + 0xc);
+    if (parent == 0xffffffffu ? index != 0 : parent >= index) return 0;
+    bone.parent = parent == 0xffffffffu ? -1 : (int32_t)parent;
+    bone.flags = u32(p + b + 4);
+    bone.billboard = u32(p + b + 0xd4);
+    if (bone.billboard > MAX_BILLBOARD) return 0;
+    for (i = 0; i < 3; ++i) {
+        bone.scale[i] = f32(p + b + 0x20 + i * 4);
+        bone.rotation[i] = f32(p + b + 0x2c + i * 4);
+        bone.translation[i] = f32(p + b + 0x38 + i * 4);
+    }
+    for (i = 0; i < 12; ++i) {
+        bone.local[i] = f32(p + b + 0x44 + i * 4);
+        bone.world[i] = f32(p + b + 0x74 + i * 4);
+        bone.inverse_bind[i] = f32(p + b + 0xa4 + i * 4);
+    }
+    *out = bone;
+    return 1;
+}
+
+static int read_skeleton(cmdl_model *m, uint64_t *budget)
+{
+    const unsigned char *p = m->buffer;
+    size_t size = m->size;
+    uint64_t sk, dict;
+    uint32_t count, i;
+
+    if (!(m->flags & CMDL_FLAG_SKELETON)) return 1;
+    if (!resolve(p, size, m->object + 0xe0, &sk) || !fits(sk, SKELETON_HEADER, size) ||
+        memcmp(p + sk + 4, "SOBJ", 4) != 0 || u32(p + sk + 0x28) > CMDL_SCALING_SOFTIMAGE)
+        return 0;
+    count = u32(p + sk + 0x18);
+    if (!resolve(p, size, sk + 0x1c, &dict) || !fits(dict, 0x1c, size) ||
+        memcmp(p + dict, "DICT", 4) != 0 || u32(p + dict + 8) != count ||
+        count > size / 16 || !fits(dict + 0x1c, (uint64_t)count * 16, size))
+        return 0;
+    m->scaling_rule = (cmdl_scaling_rule)u32(p + sk + 0x28);
+    m->bones = dict;
+    m->bone_count = count;
+    for (i = 0; i < count; ++i) {
+        cmdl_bone bone;
+        if (!charge(budget, 1) || !read_bone(m, i, &bone)) return 0;
+    }
+    return 1;
+}
+
 static int check_indices(const cmdl_model *model, uint64_t shape,
                          const cmdl_shape *info, uint64_t *budget)
 {
@@ -392,6 +454,7 @@ rom3ds_result cmdl_open(const void *buffer, size_t size, uint32_t index, cmdl_mo
         return ROM3DS_INVALID_FORMAT;
 
     budget = (uint64_t)size * 4 + 1024;
+    if (!read_skeleton(&m, &budget)) return ROM3DS_INVALID_FORMAT;
     for (i = 0; i < m.shape_count; ++i) {
         cmdl_shape shape;
         uint64_t offset;
@@ -411,6 +474,12 @@ rom3ds_result cmdl_get_mesh(const cmdl_model *model, uint32_t index, cmdl_mesh *
 {
     if (!model || !mesh || index >= model->mesh_count) return ROM3DS_INVALID_ARGUMENT;
     return read_mesh(model, index, mesh) ? ROM3DS_OK : ROM3DS_INVALID_FORMAT;
+}
+
+rom3ds_result cmdl_get_bone(const cmdl_model *model, uint32_t index, cmdl_bone *bone)
+{
+    if (!model || !bone || index >= model->bone_count) return ROM3DS_INVALID_ARGUMENT;
+    return read_bone(model, index, bone) ? ROM3DS_OK : ROM3DS_INVALID_FORMAT;
 }
 
 rom3ds_result cmdl_get_shape(const cmdl_model *model, uint32_t index, cmdl_shape *shape)

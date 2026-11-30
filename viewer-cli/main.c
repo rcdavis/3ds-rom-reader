@@ -302,7 +302,17 @@ static void print_model_details(const cmdl_model *model)
     cmdl_shape shape;
     cmdl_vertex_buffer vb;
     cmdl_submesh submesh;
+    cmdl_bone bone;
 
+    for (i = 0; i < model->bone_count; ++i) {
+        if (cmdl_get_bone(model, i, &bone) != ROM3DS_OK) continue;
+        printf("  bone %u ", i);
+        print_name(bone.name);
+        printf(" parent=%d translation=(%g, %g, %g) rotation=(%g, %g, %g) scale=(%g, %g, %g)\n",
+               bone.parent, bone.translation[0], bone.translation[1], bone.translation[2],
+               bone.rotation[0], bone.rotation[1], bone.rotation[2],
+               bone.scale[0], bone.scale[1], bone.scale[2]);
+    }
     for (i = 0; i < model->mesh_count; ++i) {
         if (cmdl_get_mesh(model, i, &mesh) != ROM3DS_OK) continue;
         printf("  mesh ");
@@ -381,8 +391,8 @@ static rom3ds_result describe_meshes(struct listing *listing, const char *label,
         }
         printf("%s#%u ", label, i);
         print_name(model.name);
-        printf(" meshes=%u shapes=%u materials=%u vertices=%lu triangles=%lu\n",
-               model.mesh_count, model.shape_count, model.material_count,
+        printf(" meshes=%u shapes=%u materials=%u bones=%u vertices=%lu triangles=%lu\n",
+               model.mesh_count, model.shape_count, model.material_count, model.bone_count,
                (unsigned long)vertices, (unsigned long)triangles);
         if (listing->filter) print_model_details(&model);
         if (ferror(stdout)) listing->error = ROM3DS_IO_ERROR;

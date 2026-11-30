@@ -9,6 +9,9 @@ extern "C" {
 
 #define CMDL_MAX_ATTRIBUTES 16
 
+/* Set in cmdl_model.flags for a model that has a skeleton. */
+#define CMDL_FLAG_SKELETON 0x80
+
 /* Vertex attribute usages, as stored in the file. */
 enum {
     CMDL_POSITION = 0,
@@ -102,6 +105,32 @@ typedef struct {
     uint32_t render_priority;
 } cmdl_mesh;
 
+/* How a bone's scale is inherited by its children. */
+typedef enum {
+    CMDL_SCALING_STANDARD = 0,
+    CMDL_SCALING_MAYA = 1,
+    CMDL_SCALING_SOFTIMAGE = 2
+} cmdl_scaling_rule;
+
+/*
+ * A bone. Bone 0 is the root; every other bone's parent has a lower index.
+ * Matrices are 3x4, row-major, with the translation in the fourth column,
+ * exactly as stored: depending on the scaling rule the world matrix is not
+ * always the product of the parent's world matrix and the local one.
+ */
+typedef struct {
+    const char *name;
+    uint32_t flags; /* raw bone flags */
+    int32_t parent; /* -1 for the root */
+    uint32_t billboard; /* 0 (none) to 6 */
+    float scale[3];
+    float rotation[3]; /* Euler angles */
+    float translation[3];
+    float local[12];
+    float world[12];
+    float inverse_bind[12];
+} cmdl_bone;
+
 typedef struct {
     const char *name;
     uint32_t flags;
@@ -111,17 +140,23 @@ typedef struct {
     uint32_t mesh_count;
     uint32_t material_count;
     uint32_t shape_count;
+    /* 0 unless flags has CMDL_FLAG_SKELETON. */
+    uint32_t bone_count;
+    cmdl_scaling_rule scaling_rule;
 
     const unsigned char *buffer;
     size_t size;
     uint64_t object;
+    uint64_t bones; /* the bone dictionary */
 } cmdl_model;
 
 /*
  * Opens model `index` (in dictionary order, as bcres_list lists them) of a
  * CGFX container already read into memory, and validates all of its geometry:
  * every list, vertex buffer, attribute and index buffer is checked to lie
- * inside the buffer, and every index to address an existing vertex. The
+ * inside the buffer, and every index to address an existing vertex. A skeleton
+ * is validated the same way, and every submesh bone table entry must name an
+ * existing bone. The
  * getters below cannot fail for valid indexes afterwards. `model` and
  * everything obtained from it refer into `buffer`, which must outlive them.
  * Returns ROM3DS_INVALID_FORMAT for malformed or truncated input.
@@ -139,7 +174,13 @@ rom3ds_result cmdl_get_index_buffer(const cmdl_model *model, uint32_t shape,
                                     uint32_t submesh, uint32_t index,
                                     cmdl_index_buffer *buffer);
 
-/* Returns entry `index` (below bone_count) of a submesh's bone table. */
+rom3ds_result cmdl_get_bone(const cmdl_model *model, uint32_t index, cmdl_bone *bone);
+
+/*
+ * Returns entry `index` (below bone_count) of a submesh's bone table, a bone
+ * index when the model has a skeleton. CMDL_BONE_INDEX vertex values index
+ * this table, not the skeleton.
+ */
 uint32_t cmdl_submesh_bone(const cmdl_submesh *submesh, uint32_t index);
 
 /* Returns index `index` (below count) of an index buffer. */
