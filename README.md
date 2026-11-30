@@ -3,8 +3,9 @@
 A C99 static library for browsing and reading raw files from the application
 RomFS in an **unencrypted** 3DS cartridge image (`.3ds`/CCI). Encrypted NCCH
 partitions are rejected; decrypt your own image separately. The library does
-not decode game-specific asset formats, read other partitions, or verify
-cryptographic signatures or IVFC hashes. Treat ROM contents as untrusted.
+not decode game-specific asset formats beyond parsing `.bctex` metadata (see
+below), read other partitions, or verify cryptographic signatures or IVFC
+hashes. Treat ROM contents as untrusted.
 
 ## CMake
 
@@ -58,6 +59,28 @@ which they came. Return nonzero from a callback to stop listing. Names are
 converted from UTF-16LE to UTF-8. Calls on the same ROM handle must not run
 concurrently. Always check returned errors.
 
+## BCTEX textures
+
+`3dsbctex.h` parses a `.bctex` (little-endian CGFX) file that has been read
+into memory, for example with `rom3ds_read`:
+
+```c
+#include <3dsbctex.h>
+
+bctex_info info;
+if (bctex_parse(buffer, size, &info) == ROM3DS_OK)
+    printf("%s: %ux%u %s\n", info.name, info.width, info.height,
+           bctex_format_name(info.format));
+```
+
+`bctex_info` provides the name, dimensions, mip level count, pixel format, and
+a pointer to the raw pixel data (`data`, `data_size`). `name` and `data` point
+into your buffer, so keep it alive while using them. The pixel data is not
+decoded: it remains in the console's 8x8 tiled layout, with ETC1/ETC1A4 data
+still compressed. Only the first texture of a file is described
+(`texture_count` reports how many it declares). Malformed or truncated input
+returns `ROM3DS_INVALID_FORMAT`.
+
 For local development, run `cmake -S . -B build`, `cmake --build build`, and
 `ctest --test-dir build --output-on-failure`.
 
@@ -74,6 +97,17 @@ To list standalone textures instead:
 ```sh
 ./build/viewer-cli/3dsrom-viewer --textures "path/to/game.3ds"
 ```
+
+To parse each texture and print its dimensions, pixel format, mip level count,
+and internal name:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --texture-info "path/to/game.3ds"
+# /us/menu/mrcl/000.bctex 8x8 ETC1A4 mips=1 name=MrDynamic_01000
+```
+
+A texture that cannot be parsed is reported on stderr (and the log) without
+stopping the rest of the listing, and the viewer then exits nonzero.
 
 Texture listing matches `.bctex` filenames case-insensitively. It does not
 validate their contents, recognize other texture formats, or inspect archives

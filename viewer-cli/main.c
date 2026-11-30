@@ -1,3 +1,4 @@
+#include "3dsbctex.h"
 #include "3dsrom.h"
 
 #include <errno.h>
@@ -14,6 +15,8 @@
 #endif
 
 #define ERROR_LOG "3dsrom-viewer-error.log"
+#define USAGE "Usage: %s [--textures | --texture-info] <unencrypted.3ds>\n"
+#define MAX_TEXTURE_SIZE (UINT64_C(256) << 20)
 
 static int log_is_input(const char *path)
 {
@@ -80,6 +83,10 @@ struct listing {
     const char *path;
     rom3ds_result error;
     int textures_only;
+    int texture_info;
+    rom3ds *rom;
+    FILE *log;
+    unsigned long failures;
 };
 
 static int is_texture(const char *name)
@@ -93,6 +100,51 @@ static int is_texture(const char *name)
         if (c != (unsigned char)*expected++) return 0;
     }
     return *extension == '\0' && *expected == '\0';
+}
+
+static void print_name(const char *name)
+{
+    for (; *name; ++name)
+        putchar((unsigned char)*name < 0x20 || *name == 0x7f ? '?' : *name);
+}
+
+/* Returns nonzero only for errors that must stop the listing. */
+static int print_texture(struct listing *listing, const rom3ds_entry *entry,
+                         const char *path)
+{
+    unsigned char *buffer;
+    bctex_info info;
+    rom3ds_result result;
+
+    if (entry->size > MAX_TEXTURE_SIZE) {
+        report_error(listing->log, "%s: texture is too large\n", path);
+        ++listing->failures;
+        return 0;
+    }
+    buffer = malloc(entry->size ? (size_t)entry->size : 1);
+    if (!buffer) {
+        listing->error = ROM3DS_OUT_OF_MEMORY;
+        return 1;
+    }
+    result = rom3ds_read(listing->rom, entry, 0, buffer, (size_t)entry->size);
+    if (result == ROM3DS_OK) result = bctex_parse(buffer, (size_t)entry->size, &info);
+    if (result != ROM3DS_OK) {
+        if (result == ROM3DS_INVALID_FORMAT) {
+            report_error(listing->log, "%s: %s\n", path, rom3ds_error_string(result));
+            ++listing->failures;
+            free(buffer);
+            return 0;
+        }
+        listing->error = result;
+        free(buffer);
+        return 1;
+    }
+    printf("%s %ux%u %s mips=%u name=", path, info.width, info.height,
+           bctex_format_name(info.format), info.mip_levels);
+    print_name(info.name);
+    if (putchar('\n') == EOF) listing->error = ROM3DS_IO_ERROR;
+    free(buffer);
+    return listing->error != ROM3DS_OK;
 }
 
 static int add_directory(struct listing *listing, rom3ds_directory id, char *path)
@@ -150,8 +202,15 @@ static int list_entry(const rom3ds_entry *entry, void *user)
             return 1;
         }
     } else {
-        if ((!listing->textures_only || is_texture(entry->name)) && puts(path) == EOF)
+        if (listing->texture_info) {
+            if (is_texture(entry->name) && print_texture(listing, entry, path)) {
+                free(path);
+                return 1;
+            }
+        } else if ((!listing->textures_only || is_texture(entry->name)) &&
+                   puts(path) == EOF) {
             listing->error = ROM3DS_IO_ERROR;
+        }
         free(path);
     }
     return listing->error != ROM3DS_OK;
@@ -168,10 +227,14 @@ int main(int argc, char **argv)
     int status = 0;
 
     if (argc == 2 && strcmp(argv[1], "--help") != 0 &&
-        strcmp(argv[1], "--textures") != 0) {
+        strcmp(argv[1], "--textures") != 0 &&
+        strcmp(argv[1], "--texture-info") != 0) {
         rom_path = argv[1];
     } else if (argc == 3 && strcmp(argv[1], "--textures") == 0) {
         listing.textures_only = 1;
+        rom_path = argv[2];
+    } else if (argc == 3 && strcmp(argv[1], "--texture-info") == 0) {
+        listing.texture_info = 1;
         rom_path = argv[2];
     }
     if (rom_path) {
@@ -189,11 +252,11 @@ int main(int argc, char **argv)
         return 1;
     }
     if (argc == 2 && strcmp(argv[1], "--help") == 0) {
-        printf("Usage: %s [--textures] <unencrypted.3ds>\n", argv[0]);
+        printf(USAGE, argv[0]);
         goto done;
     }
     if (!rom_path) {
-        report_error(log, "Usage: %s [--textures] <unencrypted.3ds>\n", argv[0]);
+        report_error(log, USAGE, argv[0]);
         status = 1;
         goto done;
     }
@@ -203,6 +266,8 @@ int main(int argc, char **argv)
         status = 1;
         goto done;
     }
+    listing.rom = rom;
+    listing.log = log;
     if (!add_directory(&listing, ROM3DS_ROOT, NULL)) {
         result = listing.error;
     } else {
@@ -219,6 +284,7 @@ int main(int argc, char **argv)
         report_error(log, "%s: %s\n", rom_path, rom3ds_error_string(result));
         status = 1;
     }
+    if (listing.failures) status = 1;
     for (i = 0; i < listing.count; ++i) free(listing.directories[i].path);
     free(listing.directories);
     rom3ds_close(rom);

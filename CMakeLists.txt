@@ -10,6 +10,9 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
         add_executable(3dsrom_test tests/3dsrom_test.c)
         target_link_libraries(3dsrom_test PRIVATE 3dsrom::3dsrom)
         add_test(NAME 3dsrom_test COMMAND 3dsrom_test)
+        add_executable(3dsbctex_test tests/3dsbctex_test.c)
+        target_link_libraries(3dsbctex_test PRIVATE 3dsrom::3dsrom)
+        add_test(NAME 3dsbctex_test COMMAND 3dsbctex_test)
         add_test(NAME viewer_cli_test
             COMMAND ${CMAKE_COMMAND}
                 -DVIEWER=$<TARGET_FILE:3dsrom-viewer>
