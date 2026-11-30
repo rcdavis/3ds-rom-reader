@@ -44,6 +44,68 @@ execute_process(COMMAND "${VIEWER}" --texture-info "${work_dir}/cli-textures.3ds
 if(status STREQUAL "0" OR NOT output STREQUAL "" OR NOT error MATCHES "ROOT.BCTEX")
     message(FATAL_ERROR "Invalid textures were not all reported: ${output}, ${error}")
 endif()
+execute_process(COMMAND "${VIEWER}" --models "${work_dir}/cli-models.3ds"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+set(expected_models "/model.bcres name=Mdl\n/pack.arc!d/n.arc/x/m.bcres name=Mdl\n/pack.zrc!d/n.arc/x/m.bcres name=Mdl\n")
+if(status STREQUAL "0" OR NOT output STREQUAL expected_models
+   OR NOT error STREQUAL "/bad.arc: invalid or truncated 3DS image\n")
+    message(FATAL_ERROR "Unexpected model listing: status=${status}, output=${output}, error=${error}")
+endif()
+check_log("${error}")
+execute_process(COMMAND "${VIEWER}" --bcres-info "${work_dir}/cli-models.3ds"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+set(expected_info "/model.bcres models=1\n/pack.arc!d/n.arc/x/m.bcres models=1\n/pack.zrc!d/n.arc/x/m.bcres models=1\n")
+if(status STREQUAL "0" OR NOT output STREQUAL expected_info
+   OR NOT error STREQUAL "/bad.arc: invalid or truncated 3DS image\n")
+    message(FATAL_ERROR "Unexpected bcres info: status=${status}, output=${output}, error=${error}")
+endif()
+check_log("${error}")
+execute_process(COMMAND "${VIEWER}" --bcres-info "${work_dir}/cli-models.3ds" "/pack.zrc!d/n.arc/x/m.bcres"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT status STREQUAL "0" OR NOT error STREQUAL ""
+   OR NOT output STREQUAL "/pack.zrc!d/n.arc/x/m.bcres\n  models Mdl\n")
+    message(FATAL_ERROR "Unexpected single bcres: status=${status}, output=${output}, error=${error}")
+endif()
+execute_process(COMMAND "${VIEWER}" --bcres-info "${work_dir}/cli-models.3ds" "/pack.arc"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT status STREQUAL "0" OR NOT error STREQUAL ""
+   OR NOT output STREQUAL "/pack.arc!d/n.arc/x/m.bcres\n  models Mdl\n")
+    message(FATAL_ERROR "Unexpected bcres in archive: status=${status}, output=${output}, error=${error}")
+endif()
+execute_process(COMMAND "${VIEWER}" --bcres-info "${work_dir}/cli-models.3ds" "/missing.bcres"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(status STREQUAL "0" OR NOT output STREQUAL "" OR NOT error MATCHES "no bcres found")
+    message(FATAL_ERROR "Missing bcres was not reported: ${output}, ${error}")
+endif()
+execute_process(COMMAND "${VIEWER}" --bcres-info
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status ERROR_VARIABLE error OUTPUT_QUIET)
+if(status STREQUAL "0" OR NOT error MATCHES "Usage")
+    message(FATAL_ERROR "bcres info without an image did not print usage")
+endif()
+execute_process(COMMAND "${VIEWER}" --models "${work_dir}/cli-valid.3ds"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT status STREQUAL "0" OR NOT output STREQUAL "" OR NOT error STREQUAL "")
+    message(FATAL_ERROR "Unexpected output without models: ${output}, ${error}")
+endif()
+execute_process(COMMAND "${VIEWER}" --models "${work_dir}/cli-corrupt.3ds"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status ERROR_VARIABLE error OUTPUT_QUIET)
+if(status STREQUAL "0" OR error STREQUAL "")
+    message(FATAL_ERROR "Models did not report corrupt input")
+endif()
+execute_process(COMMAND "${VIEWER}" --models
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status ERROR_VARIABLE error OUTPUT_QUIET)
+if(status STREQUAL "0" OR NOT error MATCHES "Usage")
+    message(FATAL_ERROR "Models without an image did not print usage")
+endif()
 execute_process(COMMAND "${VIEWER}" --texture-info "${work_dir}/cli-valid.3ds"
     WORKING_DIRECTORY "${work_dir}"
     RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
@@ -174,4 +236,4 @@ endif()
 file(REMOVE "${work_dir}/cli-valid.3ds" "${work_dir}/cli-encrypted.3ds"
     "${work_dir}/cli-corrupt.3ds" "${work_dir}/cli-cycle.3ds"
     "${work_dir}/cli-textures.3ds" "${work_dir}/cli-texture-info.3ds"
-    "${work_dir}/3dsrom-viewer-error.log")
+    "${work_dir}/cli-models.3ds" "${work_dir}/3dsrom-viewer-error.log")

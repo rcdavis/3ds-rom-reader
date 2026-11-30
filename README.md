@@ -77,9 +77,40 @@ if (bctex_parse(buffer, size, &info) == ROM3DS_OK)
 a pointer to the raw pixel data (`data`, `data_size`). `name` and `data` point
 into your buffer, so keep it alive while using them. The pixel data is not
 decoded: it remains in the console's 8x8 tiled layout, with ETC1/ETC1A4 data
-still compressed. Only the first texture of a file is described
-(`texture_count` reports how many it declares). Malformed or truncated input
+still compressed. `bctex_parse` describes the first texture of a file
+(`texture_count` reports how many it declares) and `bctex_parse_index` any
+other, such as the textures inside a `.bcres`. For a cube map, `face_count` is
+6 and `data` points to the first face. Malformed or truncated input
 returns `ROM3DS_INVALID_FORMAT`.
+
+## Archives and models
+
+`3dsarc.h` reads the archives that hold most 3D data. `darc_list` lists the
+entries of a `.arc` (DARC) archive in memory, giving each path (UTF-8, relative
+to the archive root) and the offset and size of each file within the buffer.
+`lz11_decompress` unpacks a `.zrc` (LZ11) file into a `malloc`ed buffer, which
+is usually a DARC archive.
+
+`3dsbcres.h` parses a `.bcres` file (a little-endian CGFX container, also found
+with other extensions) already in memory. `bcres_parse` validates the header
+and every object dictionary and reports how many objects of each `bcres_type`
+it holds (models, textures, LUTs, shaders, cameras, lights, fogs, scenes,
+animations, emitters, and so on); `bcres_list` calls back with the name of each
+object of one type, and `bcres_list_models` is shorthand for models:
+
+```c
+#include <3dsbcres.h>
+
+bcres_info info;
+if (bcres_parse(buffer, size, &info) == ROM3DS_OK)
+    printf("%u models, %u textures\n", info.counts[BCRES_MODELS],
+           info.counts[BCRES_TEXTURES]);
+```
+
+Only names and counts are read; object contents such as model geometry are not
+decoded. Textures embedded in a container can be described with
+`bctex_parse_index` from `3dsbctex.h` (see below). All functions return
+`ROM3DS_INVALID_FORMAT` for malformed or truncated input.
 
 For local development, run `cmake -S . -B build`, `cmake --build build`, and
 `ctest --test-dir build --output-on-failure`.
@@ -108,6 +139,38 @@ and internal name:
 
 A texture that cannot be parsed is reported on stderr (and the log) without
 stopping the rest of the listing, and the viewer then exits nonzero.
+
+To list the 3D models, the viewer searches every `.bcres` file, and every
+`.arc` and `.zrc` archive (including archives nested inside archives), for
+models:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --models "path/to/game.3ds"
+# /us/player/m501.zrc!character/fmdl.arc/fmdl/00.bcres name=WpnPillar01
+```
+
+Each line is the file in the image, then `!` and the path inside the archive
+for embedded models, then the model name. Only entries that start with the
+`CGFX` or `darc` signature are inspected inside archives. A file that cannot be
+parsed is reported like a bad texture. Archives are decompressed in memory and
+limited to 256 MiB.
+
+To parse every `.bcres` and print how many objects of each type it holds, or
+to parse a single one and print each of its objects by type and name, pass the
+path as printed by `--models`:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --bcres-info "path/to/game.3ds"
+# /us/0.arc!resident/02.bcres models=237 textures=95 skeletal-animations=13 ...
+./build/viewer-cli/3dsrom-viewer --bcres-info "path/to/game.3ds" \
+    "/us/player/m501.zrc!character/fmdl.arc/fmdl/00.bcres"
+#   models WpnPillar01
+#   textures WpnPillar01_Mask
+```
+
+The path may also name an archive, which parses every `.bcres` inside it. An
+unknown path is an error. Only the object names and counts are read, not
+model geometry.
 
 Texture listing matches `.bctex` filenames case-insensitively. It does not
 validate their contents, recognize other texture formats, or inspect archives

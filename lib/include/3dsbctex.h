@@ -27,6 +27,7 @@ typedef enum {
 typedef struct {
     /* Both pointers refer into the buffer passed to bctex_parse. */
     const char *name;
+    /* For a cube map, the first face only. */
     const unsigned char *data;
     size_t data_size;
     uint32_t width;
@@ -34,6 +35,8 @@ typedef struct {
     uint32_t mip_levels;
     /* Textures declared by the file; only the first is described here. */
     uint32_t texture_count;
+    /* 1 for a plain texture, 6 for a cube map. */
+    uint32_t face_count;
     bctex_format format;
 } bctex_info;
 
@@ -44,6 +47,13 @@ typedef struct {
  * input. `info` is zeroed on failure.
  */
 rom3ds_result bctex_parse(const void *buffer, size_t size, bctex_info *info);
+/*
+ * Like bctex_parse, but describes texture `index` of the file. This reads the
+ * textures embedded in a .bcres container; an index at or past
+ * `texture_count` returns ROM3DS_INVALID_FORMAT.
+ */
+rom3ds_result bctex_parse_index(const void *buffer, size_t size, uint32_t index,
+                                bctex_info *info);
 const char *bctex_format_name(bctex_format format);
 
 #ifdef __cplusplus

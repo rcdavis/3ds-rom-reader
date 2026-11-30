@@ -97,6 +97,37 @@ static int walk_entry(const rom3ds_entry *entry, void *user)
     return 0;
 }
 
+static void test_cube_map(void)
+{
+    unsigned char b[BCTEX_FIXTURE_SIZE + 6 * 16 + 0x40] = {0}, copy[sizeof(b)];
+    bctex_info info;
+    const size_t pixels = BCTEX_FIXTURE_SIZE + 6 * 16;
+    unsigned face;
+
+    bctex_fixture(b);
+    fixture_put32(b + 0xc, sizeof(b));
+    fixture_put32(b + 0xc8, 0x20000009);
+    for (face = 0; face < 6; ++face) {
+        size_t entry = BCTEX_FIXTURE_SIZE + face * 16, field = 0xc8 + 0x38 + face * 4;
+        fixture_put32(b + field, (uint32_t)(entry - field));
+        fixture_put32(b + entry, 8);
+        fixture_put32(b + entry + 4, 8);
+        fixture_put32(b + entry + 8, 0x40);
+        fixture_put32(b + entry + 0xc, (uint32_t)(pixels - (entry + 0xc)));
+    }
+    CHECK(bctex_parse(b, sizeof(b), &info) == ROM3DS_OK);
+    CHECK(info.face_count == 6 && info.width == 8 && info.data == b + pixels);
+    CHECK(info.data_size == 0x40);
+
+    /* A face too small for the declared size, or outside the file, is rejected. */
+    memcpy(copy, b, sizeof(b));
+    fixture_put32(copy + BCTEX_FIXTURE_SIZE + 5 * 16 + 8, 0x10);
+    expect_invalid(copy, sizeof(copy));
+    memcpy(copy, b, sizeof(b));
+    fixture_put32(copy + 0xc8 + 0x38 + 4 * 4, 0x1000);
+    expect_invalid(copy, sizeof(copy));
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2) {
@@ -109,5 +140,6 @@ int main(int argc, char **argv)
         return 0;
     }
     test_synthetic();
+    test_cube_map();
     return 0;
 }

@@ -1,4 +1,4 @@
-add_library(3dsrom STATIC src/3dsrom.c src/3dsbctex.c)
+add_library(3dsrom STATIC src/3dsrom.c src/3dsbctex.c src/3dsarc.c src/3dsbcres.c)
 add_library(3dsrom::3dsrom ALIAS 3dsrom)
 target_include_directories(3dsrom PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(3dsrom PUBLIC c_std_99)
