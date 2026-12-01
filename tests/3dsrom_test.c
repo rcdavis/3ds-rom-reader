@@ -148,6 +148,54 @@ static void texture_info_fixture(const char *path)
     CHECK(fclose(f) == 0);
 }
 
+static void video_fixture(const char *path)
+{
+    static const char *const names[] = {
+        "GOOD.MOFLEX", "bad.moflex", "fake.moflex.bak", "nested.moflex"
+    };
+    unsigned char table[0x100] = {0}, video[64] = {0}, value[4];
+    size_t offsets[4], at = 0, i;
+    long level3 = 0x1400;
+    FILE *f;
+
+    fixture(path, 0, 0, 0);
+    for (i = 0; i < 4; ++i) {
+        size_t next = at + 32 + ((strlen(names[i]) * 2 + 3) & ~(size_t)3);
+        offsets[i] = at;
+        texture_entry(table + at, i == 3 ? 24 : 0,
+                      i == 2 || i == 3 ? UINT32_MAX : (uint32_t)next, names[i]);
+        put32(table + at + 8, i == 0 ? 0 : i == 1 ? 64 : i == 2 ? 69 : 74);
+        put32(table + at + 16, i == 0 || i == 3 ? sizeof(video) : 5);
+        at = next;
+    }
+    CHECK(at <= sizeof table);
+    video[0] = 0x4c; video[1] = 0x32; video[13] = 63;
+    video[14] = 1; video[15] = 12;
+    video[19] = 30; video[21] = 1; video[22] = 1; video[23] = 0x90; video[25] = 0xf0;
+    video[28] = 2; video[29] = 6; video[30] = 1; video[31] = 2;
+    video[33] = 0xbb; video[34] = 0x7f; video[35] = 1;
+    f = fopen(path, "r+b");
+    CHECK(f != NULL);
+    put32(value, sizeof table);
+    write_at(f, level3 + 0x20, value, 4);
+    put32(value, 0x180);
+    write_at(f, level3 + 0x24, value, 4);
+    put32(value, 0);
+    write_at(f, level3 + 0x40 + 12, value, 4);
+    put32(value, (uint32_t)offsets[3]);
+    write_at(f, level3 + 0x40 + 36, value, 4);
+    write_at(f, level3 + 0x80, table, sizeof table);
+    write_at(f, level3 + 0x180, video, sizeof video);
+    write_at(f, level3 + 0x180 + 64, "hellohello", 10);
+    memmove(video + 29, video + 28, 35);
+    video[14] = 3; video[15] = 13; video[17] = 7; video[28] = 5;
+    video[37] = 4; video[38] = 2; video[39] = 2; video[40] = 0;
+    video[41] = 9; video[42] = 1; video[43] = 3;
+    video[44] = 0; video[45] = 0;
+    write_at(f, level3 + 0x180 + 74, video, sizeof video);
+    CHECK(fclose(f) == 0);
+}
+
 /* Root files: a model, the same model nested in a DARC and an LZ11 DARC, and a bad DARC. */
 static void models_fixture(const char *path)
 {
@@ -261,6 +309,9 @@ int main(int argc, char **argv)
         n = snprintf(path_buffer, sizeof(path_buffer), "%s/cli-texture-info.3ds", argv[2]);
         CHECK(n > 0 && (size_t)n < sizeof(path_buffer));
         texture_info_fixture(path_buffer);
+        n = snprintf(path_buffer, sizeof(path_buffer), "%s/cli-videos.3ds", argv[2]);
+        CHECK(n > 0 && (size_t)n < sizeof(path_buffer));
+        video_fixture(path_buffer);
         n = snprintf(path_buffer, sizeof(path_buffer), "%s/cli-models.3ds", argv[2]);
         CHECK(n > 0 && (size_t)n < sizeof(path_buffer));
         models_fixture(path_buffer);

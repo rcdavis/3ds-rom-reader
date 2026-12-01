@@ -22,6 +22,41 @@ if(NOT status STREQUAL "0" OR NOT output STREQUAL "/sub/xé😀\n" OR NOT error 
 endif()
 check_log("${error}")
 
+execute_process(COMMAND "${VIEWER}" --videos "${work_dir}/cli-videos.3ds"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+set(expected_videos "/GOOD.MOFLEX\n/bad.moflex\n/sub/nested.moflex\n")
+if(NOT status STREQUAL "0" OR NOT output STREQUAL expected_videos OR NOT error STREQUAL "")
+    message(FATAL_ERROR "Unexpected video listing: status=${status}, output=${output}, error=${error}")
+endif()
+check_log("${error}")
+
+execute_process(COMMAND "${VIEWER}" --video-info "${work_dir}/cli-videos.3ds"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+set(expected_video_info "/GOOD.MOFLEX streams=2\n  #0 video codec=Mobiclip(0) 400x240 fps=30/1\n  #1 audio codec=PCM16LE(2) 48000Hz channels=2\n/sub/nested.moflex streams=4\n  #0 video codec=unknown(7) 400x240 fps=30/1 stereo-layout=5\n  #1 audio codec=PCM16LE(2) 48000Hz channels=2\n  #2 data descriptor=4\n  #3 unknown descriptor=9\n")
+if(status STREQUAL "0" OR NOT output STREQUAL expected_video_info
+   OR NOT error STREQUAL "/bad.moflex: invalid or truncated 3DS image\n")
+    message(FATAL_ERROR "Unexpected video info: status=${status}, output=${output}, error=${error}")
+endif()
+check_log("${error}")
+
+execute_process(COMMAND "${VIEWER}" --video-info "${work_dir}/cli-valid.3ds"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT status STREQUAL "0" OR NOT output STREQUAL "" OR NOT error STREQUAL "")
+    message(FATAL_ERROR "Unexpected output without videos: ${output}, ${error}")
+endif()
+foreach(option IN ITEMS --videos --video-info)
+    execute_process(COMMAND "${VIEWER}" "${option}"
+        WORKING_DIRECTORY "${work_dir}"
+        RESULT_VARIABLE status ERROR_VARIABLE error OUTPUT_QUIET)
+    if(status STREQUAL "0" OR NOT error MATCHES "Usage:")
+        message(FATAL_ERROR "${option} without an image did not print usage")
+    endif()
+    check_log("${error}")
+endforeach()
+
 execute_process(COMMAND "${VIEWER}" --textures "${work_dir}/cli-textures.3ds"
     WORKING_DIRECTORY "${work_dir}"
     RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
@@ -236,4 +271,5 @@ endif()
 file(REMOVE "${work_dir}/cli-valid.3ds" "${work_dir}/cli-encrypted.3ds"
     "${work_dir}/cli-corrupt.3ds" "${work_dir}/cli-cycle.3ds"
     "${work_dir}/cli-textures.3ds" "${work_dir}/cli-texture-info.3ds"
-    "${work_dir}/cli-models.3ds" "${work_dir}/3dsrom-viewer-error.log")
+    "${work_dir}/cli-models.3ds" "${work_dir}/cli-videos.3ds"
+    "${work_dir}/3dsrom-viewer-error.log")

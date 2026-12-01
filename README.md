@@ -2,10 +2,9 @@
 
 A C99 static library for browsing and reading raw files from the application
 RomFS in an **unencrypted** 3DS cartridge image (`.3ds`/CCI). Encrypted NCCH
-partitions are rejected; decrypt your own image separately. The library does
-not decode game-specific asset formats beyond textures (see below), read other
-partitions, or verify cryptographic signatures or IVFC
-hashes. Treat ROM contents as untrusted.
+partitions are rejected; decrypt your own image separately. The library parses
+selected asset formats described below. It does not read other partitions or
+verify cryptographic signatures or IVFC hashes. Treat ROM contents as untrusted.
 
 ## CMake
 
@@ -169,6 +168,43 @@ IMA ADPCM returns `ROM3DS_UNSUPPORTED`. Inconsistent block sizes or sample
 counts return `ROM3DS_INVALID_FORMAT`; the metadata parser can still inspect
 such streams. CSAR archives can be listed as described below, but their
 embedded sound formats and `.moflex` video are not decoded.
+
+## MOFLEX video
+
+`3dsmoflex.h` reads MOFLEX stream descriptors and locates encoded video, audio
+and data fragments without loading the entire movie. A callback reads exactly
+the requested range; for ROM files it can call `rom3ds_read`:
+
+```c
+typedef struct {
+    rom3ds *rom;
+    rom3ds_entry file;
+} movie_source;
+
+static rom3ds_result movie_read(void *user, uint64_t offset, void *data, size_t size)
+{
+    movie_source *source = user;
+    return rom3ds_read(source->rom, &source->file, offset, data, size);
+}
+
+/* source.file is a copied ROM file entry; keep source and source.rom alive. */
+moflex_reader movie;
+moflex_fragment fragment;
+int available;
+rom3ds_result result = moflex_open(&movie, source.file.size, movie_read, &source);
+while (result == ROM3DS_OK) {
+    result = moflex_next(&movie, &fragment, &available);
+    if (result != ROM3DS_OK || !available) break;
+    /* Read fragment.size bytes at fragment.offset with movie_read. */
+}
+```
+
+Stream descriptors are indexed by stream ID in `movie.streams` and present
+when `movie.present[id]` is nonzero. Fragments for each stream must be joined
+in order until `end_frame`; they can span blocks and be interleaved with other
+streams. `block_timestamp` is the latest sync-block timestamp, not necessarily
+the fragment's presentation time. The parser locates encoded data only:
+Mobiclip video and MOFLEX audio are not decoded. Reopen after an error.
 
 ## MSBT messages
 
@@ -389,6 +425,20 @@ rate, channel count, frame count, and whether it loops:
 ./build/viewer-cli/3dsrom-viewer --sound-info "path/to/game.3ds"
 # /us/sound/stream/MA01.bcstm DSP-ADPCM 32000Hz channels=2 frames=... loop=yes
 ```
+
+To list standalone `.moflex` videos or inspect their initial stream descriptors:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --videos "path/to/game.3ds"
+./build/viewer-cli/3dsrom-viewer --video-info "path/to/game.3ds"
+```
+
+Video information includes stream IDs, codecs, dimensions and frame rates,
+stereo layout, and audio rates and channels when available. It reads initial
+descriptors only: later descriptor changes are not shown, fragments are not
+validated, and duration is not calculated. Video and audio are not decoded.
+Malformed initial descriptors are reported on stderr and in the error log;
+the listing continues and exits nonzero.
 
 To print every message, the viewer searches the archives for `MsgStdBn` files
 and prints `file-label message-label<TAB>text`, with newlines shown as `\n`:
