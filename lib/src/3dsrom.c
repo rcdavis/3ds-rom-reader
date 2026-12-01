@@ -255,6 +255,7 @@ const char *rom3ds_error_string(rom3ds_result result)
     case ROM3DS_IO_ERROR: return "I/O error";
     case ROM3DS_INVALID_FORMAT: return "invalid or truncated 3DS image";
     case ROM3DS_ENCRYPTED: return "encrypted NCCH is not supported";
+    case ROM3DS_UNSUPPORTED: return "unsupported format or encoding";
     case ROM3DS_NO_ROMFS: return "no RomFS in application partition";
     case ROM3DS_OUT_OF_MEMORY: return "out of memory";
     case ROM3DS_INVALID_ARGUMENT: return "invalid argument";
