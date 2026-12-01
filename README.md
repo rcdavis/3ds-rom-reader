@@ -222,8 +222,8 @@ Titles of all 16 language slots are converted to UTF-8. `small_icon` (24x24) and
 ## CMDL mesh data
 
 `3dscmdl.h` reads the geometry of a model inside a CGFX container (the same
-buffer `bcres_parse` takes). `cmdl_open` validates every offset, vertex buffer
-and index up front, so the getters cannot fail for in-range indexes:
+buffer `bcres_parse` takes). `cmdl_open` validates geometry and skeleton
+offsets, vertex buffers and indices up front:
 
 ```c
 cmdl_model model;
@@ -237,6 +237,10 @@ if (cmdl_open(buffer, size, 0, &model) == ROM3DS_OK) {
 
     cmdl_bone bone;
     cmdl_get_bone(&model, 0, &bone);            /* name, parent, TRS, matrices */
+    cmdl_material material;
+    if (cmdl_get_material(&model, 0, &material) == ROM3DS_OK) {
+        /* diffuse color, texture references, samplers and UV mappings */
+    }
 }
 ```
 
@@ -246,7 +250,9 @@ the root and every parent coming before its children) are supported. A
 submesh's bone table maps the bone indices in vertex data to skeleton bones.
 Bone matrices are returned as stored (3x4, row-major). The stored world
 matrices of this ROM are usually not the composition of parent and local
-matrices (see "Posing" below for that). Material contents are not parsed.
+matrices (see "Posing" below for that). `cmdl_get_material` separately
+validates and reads diffuse color, texture mappers and coordinate descriptors,
+culling, and raw blend registers.
 
 ## CANM animations
 
@@ -449,9 +455,14 @@ optionally one of the skeletal animations in the same container:
 Each submesh becomes one glTF mesh and node. Models with a skeleton get bone
 nodes, a skin (joints, inverse bind matrices, `JOINTS_0`/`WEIGHTS_0`) and, if an
 animation is named, translation, rotation and scale channels sampled at every
-frame at an assumed 30 frames per second.
-Model transforms, materials and texture coordinates are not written. An
-existing output file is overwritten (but never the ROM or the error log).
+frame at an assumed 30 frames per second. Materials include diffuse color,
+an embedded PNG for one UV-mapped texture, its coordinate transform and
+sampler, and approximate culling and blending. The exporter prefers a
+texture whose name matches the material, otherwise the first UV-mapped unit.
+Other texture units, texture combiners, alpha tests, lighting, model transforms
+and external textures are not exported. Clamp-to-border is approximated by
+clamp-to-edge. UV vertical orientation is not yet independently verified.
+An existing output file is overwritten (but never the ROM or the error log).
 
 To list the 3D models, the viewer searches every `.bcres` file, and every
 `.arc` and `.zrc` archive (including archives nested inside archives), for

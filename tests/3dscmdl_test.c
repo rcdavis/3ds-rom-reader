@@ -286,6 +286,50 @@ static void test_fixture(void)
     CHECK(cmdl_get_bone(&model, 0, &bone) == ROM3DS_INVALID_ARGUMENT);
 }
 
+static void test_material(void)
+{
+    enum { MAT = FIXTURE_SIZE, MAPPER = MAT + 0x2a0, REF = MAPPER + 0x60,
+           PATH = REF + 0x20, SIZE = PATH + 16 };
+    unsigned char b[SIZE];
+    cmdl_model model;
+    cmdl_material mat;
+
+    fixture(b);
+    memset(b + FIXTURE_SIZE, 0, SIZE - FIXTURE_SIZE);
+    put32(b + 0xc, SIZE);
+    ref(b, MATERIALS + 0x1c + 0xc, MAT);
+    memcpy(b + MAT + 4, "MTOB", 4);
+    b[MAT + 0xdc] = 255;
+    b[MAT + 0xdd] = 128;
+    b[MAT + 0xdf] = 255;
+    put32(b + MAT + 0x108, 1);
+    put32(b + MAT + 0x16c, 2);
+    putf(b + MAT + 0x194, 2.0f);
+    putf(b + MAT + 0x1a0, 0.25f);
+    ref(b, MAT + 0x274, MAPPER);
+    ref(b, MAPPER + 8, REF);
+    put32(b + MAPPER + 0x1c, 0x809f0081);
+    put32(b + MAPPER + 0x24, 0x3206);
+    memcpy(b + REF + 4, "TXOB", 4);
+    ref(b, REF + 0x18, PATH);
+    memcpy(b + PATH, "Texture", 8);
+
+    CHECK(cmdl_open(b, sizeof b, 0, &model) == ROM3DS_OK);
+    CHECK(cmdl_get_material(&model, 0, &mat) == ROM3DS_OK);
+    CHECK(strcmp(mat.name, "Mat") == 0 && mat.diffuse[0] == 1.0f);
+    CHECK(mat.diffuse[1] > 0.5f && mat.diffuse[1] < 0.51f);
+    CHECK(mat.mapper_used[0] && !mat.mapper_used[1]);
+    CHECK(strcmp(mat.mappers[0].texture_name, "Texture") == 0);
+    CHECK(mat.mappers[0].wrap_u == CMDL_WRAP_MIRRORED_REPEAT);
+    CHECK(mat.mappers[0].wrap_v == CMDL_WRAP_REPEAT);
+    CHECK(mat.mappers[0].mag_linear && mat.mappers[0].min_linear);
+    CHECK(mat.coord_source[0] == 2 && mat.coord_mapping[0] == 0);
+    CHECK(mat.coord_transform[0][0] == 2.0f && mat.coord_transform[0][3] == 0.25f);
+    CHECK(cmdl_get_material(&model, 1, &mat) == ROM3DS_INVALID_ARGUMENT);
+    put32(b + REF + 0x18, 0x7fffffff);
+    CHECK(cmdl_get_material(&model, 0, &mat) == ROM3DS_INVALID_FORMAT);
+}
+
 /* Applies `set` to a fresh fixture and expects cmdl_open to reject it. */
 static void reject(uint32_t offset, uint32_t value, int bytes)
 {
@@ -382,6 +426,10 @@ static void scan_buffer(struct walk *w, const unsigned char *data, size_t size)
             CHECK(cmdl_open(data, size, i, &model) == ROM3DS_OK);
             for (s = 0; s < model.shape_count; ++s)
                 CHECK(cmdl_get_shape(&model, s, &shape) == ROM3DS_OK);
+            for (s = 0; s < model.material_count; ++s) {
+                cmdl_material mat;
+                CHECK(cmdl_get_material(&model, s, &mat) == ROM3DS_OK);
+            }
             ++w->parsed;
         }
     } else if (memcmp(data, "darc", 4) == 0) {
@@ -426,6 +474,7 @@ int main(int argc, char **argv)
         return 0;
     }
     test_fixture();
+    test_material();
     test_corruption();
     return 0;
 }
