@@ -20,7 +20,8 @@ typedef enum {
     ROM3DS_ENCRYPTED,
     ROM3DS_NO_ROMFS,
     ROM3DS_OUT_OF_MEMORY,
-    ROM3DS_INVALID_ARGUMENT
+    ROM3DS_INVALID_ARGUMENT,
+    ROM3DS_UNSUPPORTED
 } rom3ds_result;
 
 typedef enum {

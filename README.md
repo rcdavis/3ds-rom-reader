@@ -147,9 +147,28 @@ if (bcstm_parse(buffer, size, &info) == ROM3DS_OK)
            info.channels, info.sample_count);
 ```
 
-`info.data` points at the raw, still-encoded sample data inside `buffer`;
-audio is not decoded. Other sound formats (CSAR `.snd`, `.moflex`) are not
-supported.
+`info.data` points at the raw, encoded sample data inside `buffer`.
+`bcstm_decoder_init` and `bcstm_decoder_read` decode PCM8, PCM16 and DSP-ADPCM
+sequentially to interleaved signed 16-bit samples in host byte order:
+
+```c
+bcstm_decoder decoder;
+int16_t samples[1024 * BCSTM_MAX_CHANNELS];
+size_t frames;
+rom3ds_result result = bcstm_decoder_init(&info, &decoder);
+while (result == ROM3DS_OK) {
+    result = bcstm_decoder_read(&decoder, samples, 1024, &frames);
+    if (result != ROM3DS_OK || frames == 0) break;
+    use_audio(samples, frames, info.channels, info.sample_rate);
+}
+```
+
+Keep the original buffer alive and unchanged while decoding. Frames are not
+looped automatically; `loop_start` and `sample_count` provide the loop range.
+IMA ADPCM returns `ROM3DS_UNSUPPORTED`. Inconsistent block sizes or sample
+counts return `ROM3DS_INVALID_FORMAT`; the metadata parser can still inspect
+such streams. CSAR archives can be listed as described below, but their
+embedded sound formats and `.moflex` video are not decoded.
 
 ## MSBT messages
 
