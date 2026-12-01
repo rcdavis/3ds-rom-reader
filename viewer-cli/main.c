@@ -8,6 +8,7 @@
 #include "3dscsar.h"
 #include "3dssmdh.h"
 #include "3dsmsbt.h"
+#include "3dsmoflex.h"
 #include "3dsbctex.h"
 #include "3dsrom.h"
 
@@ -26,7 +27,7 @@
 #endif
 
 #define ERROR_LOG "3dsrom-viewer-error.log"
-#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --messages | --sound-archives | --fonts | --icons | --cgfx-textures | --mesh-info | --anim-info | --pose-info | --bcres-info [archive-path]] <unencrypted.3ds>\n       %s --export-gltf <unencrypted.3ds> <bcres-path> <output.glb> [animation]\n       %s --export-texture <unencrypted.3ds> <bcres-path> <output.png> [index [level]]\n"
+#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --videos | --video-info | --messages | --sound-archives | --fonts | --icons | --cgfx-textures | --mesh-info | --anim-info | --pose-info | --bcres-info [archive-path]] <unencrypted.3ds>\n       %s --export-gltf <unencrypted.3ds> <bcres-path> <output.glb> [animation]\n       %s --export-texture <unencrypted.3ds> <bcres-path> <output.png> [index [level]]\n"
 #define MAX_TEXTURE_SIZE (UINT64_C(256) << 20)
 #define MAX_CONTAINER_SIZE (UINT64_C(256) << 20)
 #define MAX_ARCHIVE_DEPTH 8
@@ -105,6 +106,8 @@ struct listing {
     int texture_info;
     int sounds_only;
     int sound_info;
+    int videos_only;
+    int video_info;
     int models;
     int bcres_info;
     int messages;
@@ -149,6 +152,11 @@ static int is_texture(const char *name)
 static int is_sound(const char *name)
 {
     return has_extension(name, ".bcstm");
+}
+
+static int is_video(const char *name)
+{
+    return has_extension(name, ".moflex");
 }
 
 static void print_name(const char *name)
@@ -230,6 +238,70 @@ static int print_sound(struct listing *listing, const rom3ds_entry *entry,
                bcstm_encoding_name(info.encoding), info.sample_rate,
                info.channels, info.sample_count, info.loops ? "yes" : "no") < 0)
         listing->error = ROM3DS_IO_ERROR;
+    return listing->error != ROM3DS_OK;
+}
+
+struct video_source {
+    rom3ds *rom;
+    const rom3ds_entry *entry;
+};
+
+static rom3ds_result read_video(void *user, uint64_t offset, void *buffer, size_t size)
+{
+    const struct video_source *source = user;
+    return rom3ds_read(source->rom, source->entry, offset, buffer, size);
+}
+
+static const char *video_codec_name(const moflex_stream *stream)
+{
+    if (stream->type == MOFLEX_AUDIO) {
+        switch (stream->codec) {
+        case 0: return "FastAudio";
+        case 1: return "IMA-ADPCM";
+        case 2: return "PCM16LE";
+        default: return "unknown";
+        }
+    }
+    return stream->codec == 0 ? "Mobiclip" : "unknown";
+}
+
+static int print_video(struct listing *listing, const rom3ds_entry *entry, const char *path)
+{
+    struct video_source source = {listing->rom, entry};
+    moflex_reader reader;
+    rom3ds_result result = moflex_open(&reader, entry->size, read_video, &source);
+    unsigned i;
+
+    if (result == ROM3DS_INVALID_FORMAT) {
+        report_error(listing->log, "%s: %s\n", path, rom3ds_error_string(result));
+        ++listing->failures;
+        return 0;
+    }
+    if (result != ROM3DS_OK) {
+        listing->error = result;
+        return 1;
+    }
+    printf("%s streams=%u\n", path, reader.stream_count);
+    for (i = 0; i < 256; ++i) {
+        const moflex_stream *s;
+        if (!reader.present[i]) continue;
+        s = &reader.streams[i];
+        if (s->type == MOFLEX_VIDEO || s->type == MOFLEX_VIDEO_STEREO) {
+            printf("  #%u video codec=%s(%u) %ux%u fps=%u/%u", i,
+                   video_codec_name(s), s->codec, s->width, s->height,
+                   s->timebase_den, s->timebase_num);
+            if (s->type == MOFLEX_VIDEO_STEREO) printf(" stereo-layout=%u", s->stereo_layout);
+            putchar('\n');
+        } else if (s->type == MOFLEX_AUDIO) {
+            printf("  #%u audio codec=%s(%u) %uHz channels=%u\n",
+                   i, video_codec_name(s), s->codec, s->sample_rate, s->channels);
+        } else if (s->type == MOFLEX_DATA) {
+            printf("  #%u data descriptor=%u\n", i, s->descriptor_type);
+        } else {
+            printf("  #%u unknown descriptor=%u\n", i, s->descriptor_type);
+        }
+    }
+    if (ferror(stdout)) listing->error = ROM3DS_IO_ERROR;
     return listing->error != ROM3DS_OK;
 }
 
@@ -1922,9 +1994,15 @@ static int list_entry(const rom3ds_entry *entry, void *user)
                 free(path);
                 return 1;
             }
-        } else if ((!listing->textures_only && !listing->sounds_only) ||
+        } else if (listing->video_info) {
+            if (is_video(entry->name) && print_video(listing, entry, path)) {
+                free(path);
+                return 1;
+            }
+        } else if ((!listing->textures_only && !listing->sounds_only && !listing->videos_only) ||
                    (listing->textures_only && is_texture(entry->name)) ||
-                   (listing->sounds_only && is_sound(entry->name))) {
+                   (listing->sounds_only && is_sound(entry->name)) ||
+                   (listing->videos_only && is_video(entry->name))) {
             if (puts(path) == EOF) listing->error = ROM3DS_IO_ERROR;
         }
         free(path);
@@ -1947,6 +2025,8 @@ int main(int argc, char **argv)
         strcmp(argv[1], "--models") != 0 &&
         strcmp(argv[1], "--sounds") != 0 &&
         strcmp(argv[1], "--sound-info") != 0 &&
+        strcmp(argv[1], "--videos") != 0 &&
+        strcmp(argv[1], "--video-info") != 0 &&
         strcmp(argv[1], "--messages") != 0 &&
         strcmp(argv[1], "--sound-archives") != 0 &&
         strcmp(argv[1], "--fonts") != 0 &&
@@ -1970,6 +2050,12 @@ int main(int argc, char **argv)
         rom_path = argv[2];
     } else if (argc == 3 && strcmp(argv[1], "--sound-info") == 0) {
         listing.sound_info = 1;
+        rom_path = argv[2];
+    } else if (argc == 3 && strcmp(argv[1], "--videos") == 0) {
+        listing.videos_only = 1;
+        rom_path = argv[2];
+    } else if (argc == 3 && strcmp(argv[1], "--video-info") == 0) {
+        listing.video_info = 1;
         rom_path = argv[2];
     } else if (argc == 3 && strcmp(argv[1], "--messages") == 0) {
         listing.models = 1;
