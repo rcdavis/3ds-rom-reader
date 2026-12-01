@@ -158,7 +158,8 @@ typedef struct {
  * inside the buffer, and every index to address an existing vertex. A skeleton
  * is validated the same way, and every submesh bone table entry must name an
  * existing bone. The
- * getters below cannot fail for valid indexes afterwards. `model` and
+ * geometry and bone getters below cannot fail for valid indexes afterwards.
+ * Material data is validated separately by cmdl_get_material. `model` and
  * everything obtained from it refer into `buffer`, which must outlive them.
  * Returns ROM3DS_INVALID_FORMAT for malformed or truncated input.
  */
@@ -174,6 +175,50 @@ rom3ds_result cmdl_get_submesh(const cmdl_model *model, uint32_t shape,
 rom3ds_result cmdl_get_index_buffer(const cmdl_model *model, uint32_t shape,
                                     uint32_t submesh, uint32_t index,
                                     cmdl_index_buffer *buffer);
+
+/* Texture wrap modes, as the PICA200 encodes them. */
+typedef enum {
+    CMDL_WRAP_CLAMP_TO_EDGE = 0,
+    CMDL_WRAP_CLAMP_TO_BORDER = 1,
+    CMDL_WRAP_REPEAT = 2,
+    CMDL_WRAP_MIRRORED_REPEAT = 3
+} cmdl_wrap;
+
+typedef struct {
+    /* Name of the texture, as listed by the container's texture dictionary. */
+    const char *texture_name;
+    cmdl_wrap wrap_u;
+    cmdl_wrap wrap_v;
+    int mag_linear;
+    int min_linear;
+} cmdl_texture_mapper;
+
+#define CMDL_MAPPER_COUNT 3
+
+typedef struct {
+    const char *name;
+    float diffuse[4]; /* RGBA, 0 to 1 */
+    /* 0 front faces, 1 back faces, 2 always, 3 never: the faces culled. */
+    uint32_t face_culling;
+    uint32_t translucency_kind;
+    /* The raw color operation and blend function register values. */
+    uint32_t color_operation;
+    uint32_t blend_function;
+    /* Each mapper uses the corresponding texture coordinate descriptor. */
+    int mapper_used[CMDL_MAPPER_COUNT];
+    cmdl_texture_mapper mappers[CMDL_MAPPER_COUNT];
+    uint32_t coord_source[CMDL_MAPPER_COUNT];
+    uint32_t coord_mapping[CMDL_MAPPER_COUNT];
+    float coord_transform[CMDL_MAPPER_COUNT][12]; /* row-major 3x4 */
+} cmdl_material;
+
+/*
+ * Reads material `index` (below material_count; the same order as the
+ * material dictionary, and as cmdl_mesh.material_index). Returns
+ * ROM3DS_INVALID_FORMAT for malformed data.
+ */
+rom3ds_result cmdl_get_material(const cmdl_model *model, uint32_t index,
+                                cmdl_material *material);
 
 rom3ds_result cmdl_get_bone(const cmdl_model *model, uint32_t index, cmdl_bone *bone);
 

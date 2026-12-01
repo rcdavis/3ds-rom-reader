@@ -332,6 +332,70 @@ static int read_mesh(const cmdl_model *model, uint32_t index, cmdl_mesh *out)
     return 1;
 }
 
+#define MATERIAL_SIZE 0x2a0
+
+/* The sampler commands start at the unit's first texture register. */
+static int read_mapper(const unsigned char *p, size_t size, uint64_t mapper,
+                       uint32_t unit_register, cmdl_texture_mapper *out)
+{
+    uint64_t ref;
+    uint32_t param;
+    if (!fits(mapper, 0x30, size) || !resolve(p, size, mapper + 8, &ref) ||
+        !fits(ref, 0x1c, size) || memcmp(p + ref + 4, "TXOB", 4) != 0 ||
+        !string_at(p, size, ref + 0x18, &out->texture_name) ||
+        (u32(p + mapper + 0x1c) & 0xffff) != unit_register)
+        return 0;
+    param = u32(p + mapper + 0x24);
+
+    out->wrap_v = (cmdl_wrap)((param >> 8) & 3);
+    out->wrap_u = (cmdl_wrap)((param >> 12) & 3);
+    out->mag_linear = (param >> 1) & 1;
+    out->min_linear = (param >> 2) & 1;
+    return 1;
+}
+
+static int read_material(const cmdl_model *model, uint32_t index, cmdl_material *out)
+{
+    const unsigned char *p = model->buffer;
+    size_t size = model->size;
+    cmdl_material mat;
+    uint64_t dict, entry, m, mapper;
+    static const uint32_t unit_registers[CMDL_MAPPER_COUNT] = {0x81, 0x91, 0x99};
+    uint32_t i;
+
+    memset(&mat, 0, sizeof mat);
+    if (index >= model->material_count ||
+        !resolve(p, size, model->object + 0xc0, &dict) || !fits(dict, 0x1c, size) ||
+        memcmp(p + dict, "DICT", 4) != 0 || u32(p + dict + 8) != model->material_count ||
+        !fits(dict + 0x1c, (uint64_t)model->material_count * 16, size))
+        return 0;
+    entry = dict + 0x1c + (uint64_t)index * 16;
+    if (!resolve(p, size, entry + 0xc, &m) || !fits(m, MATERIAL_SIZE, size) ||
+        memcmp(p + m + 4, "MTOB", 4) != 0 || !string_at(p, size, entry + 8, &mat.name))
+        return 0;
+    for (i = 0; i < 4; ++i) mat.diffuse[i] = p[m + 0xdc + i] / 255.0f;
+    mat.translucency_kind = u32(p + m + 0x20);
+    mat.face_culling = u32(p + m + 0x108);
+    mat.color_operation = u32(p + m + 0x140);
+    mat.blend_function = u32(p + m + 0x148);
+    for (i = 0; i < CMDL_MAPPER_COUNT; ++i) {
+        uint64_t field = m + 0x274 + 4 * (uint64_t)i;
+        uint64_t coord = m + 0x16c + 0x58 * (uint64_t)i;
+        unsigned j;
+        mat.coord_source[i] = u32(p + coord);
+        mat.coord_mapping[i] = u32(p + coord + 4);
+        for (j = 0; j < 12; ++j)
+            mat.coord_transform[i][j] = f32(p + coord + 0x28 + j * 4);
+        if (u32(p + field) == 0) continue;
+        if (!resolve(p, size, field, &mapper) ||
+            !read_mapper(p, size, mapper, unit_registers[i], &mat.mappers[i]))
+            return 0;
+        mat.mapper_used[i] = 1;
+    }
+    *out = mat;
+    return 1;
+}
+
 static int read_bone(const cmdl_model *model, uint32_t index, cmdl_bone *out)
 {
     const unsigned char *p = model->buffer;
@@ -563,4 +627,12 @@ int cmdl_read_attribute(const cmdl_vertex_buffer *buffer, const cmdl_attribute *
         out[i] = value * attribute->scale;
     }
     return 1;
+}
+
+rom3ds_result cmdl_get_material(const cmdl_model *model, uint32_t index,
+                                cmdl_material *material)
+{
+    if (!model || !material || index >= model->material_count) return ROM3DS_INVALID_ARGUMENT;
+    if (!read_material(model, index, material)) return ROM3DS_INVALID_FORMAT;
+    return ROM3DS_OK;
 }

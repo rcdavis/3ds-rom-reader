@@ -26,7 +26,7 @@
 #endif
 
 #define ERROR_LOG "3dsrom-viewer-error.log"
-#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --messages | --sound-archives | --fonts | --icons | --cgfx-textures | --mesh-info | --anim-info | --pose-info | --bcres-info [archive-path]] <unencrypted.3ds>\n       %s --export-gltf <unencrypted.3ds> <bcres-path> <output.glb> [animation]\n"
+#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --messages | --sound-archives | --fonts | --icons | --cgfx-textures | --mesh-info | --anim-info | --pose-info | --bcres-info [archive-path]] <unencrypted.3ds>\n       %s --export-gltf <unencrypted.3ds> <bcres-path> <output.glb> [animation]\n       %s --export-texture <unencrypted.3ds> <bcres-path> <output.png> [index [level]]\n"
 #define MAX_TEXTURE_SIZE (UINT64_C(256) << 20)
 #define MAX_CONTAINER_SIZE (UINT64_C(256) << 20)
 #define MAX_ARCHIVE_DEPTH 8
@@ -116,6 +116,9 @@ struct listing {
     int anim_info;
     int pose_info;
     int export_gltf;
+    int export_texture;
+    uint32_t texture_index;
+    uint32_t texture_level;
     const char *export_path;
     const char *export_animation;
     int exported;
@@ -581,7 +584,7 @@ struct membuf {
 
 static void membuf_add(struct membuf *b, const void *data, size_t length)
 {
-    if (b->failed) return;
+    if (b->failed || !length) return;
     if (length > SIZE_MAX / 2 - b->size) {
         b->failed = 1;
         return;
@@ -647,6 +650,106 @@ static float finite_or_zero(float value)
     return value - value == 0.0f ? value : 0.0f;
 }
 
+static uint32_t crc32_update(uint32_t crc, const unsigned char *data, size_t length)
+{
+    uint32_t i, k;
+    static uint32_t table[256];
+
+    if (!table[1]) {
+        for (i = 0; i < 256; ++i) {
+            uint32_t c = i;
+            for (k = 0; k < 8; ++k) c = c & 1 ? 0xedb88320u ^ (c >> 1) : c >> 1;
+            table[i] = c;
+        }
+    }
+    crc = ~crc;
+    while (length--) crc = table[(crc ^ *data++) & 0xff] ^ (crc >> 8);
+    return ~crc;
+}
+
+static void put_be32(unsigned char *p, uint32_t n)
+{
+    p[0] = (unsigned char)(n >> 24);
+    p[1] = (unsigned char)(n >> 16);
+    p[2] = (unsigned char)(n >> 8);
+    p[3] = (unsigned char)n;
+}
+
+static void png_chunk(struct membuf *out, const char *type, const unsigned char *data,
+                      size_t length)
+{
+    unsigned char word[4];
+    uint32_t crc;
+
+    put_be32(word, (uint32_t)length);
+    membuf_add(out, word, 4);
+    membuf_add(out, type, 4);
+    if (length) membuf_add(out, data, length);
+    crc = crc32_update(0, (const unsigned char *)type, 4);
+    if (length) crc = crc32_update(crc, data, length);
+    put_be32(word, crc);
+    membuf_add(out, word, 4);
+}
+
+/* Encodes RGBA8 pixels as a PNG held in `out`, using stored (uncompressed) deflate blocks. */
+static int png_encode(struct membuf *out, uint32_t width, uint32_t height,
+                      const unsigned char *rgba)
+{
+    static const unsigned char signature[8] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+    size_t stride = (size_t)width * 4 + 1, raw_size = stride * height, blocks, z_size, pos = 0;
+    unsigned char *raw, *z, header[13];
+    uint32_t a = 1, b = 0, y;
+    size_t i, offset = 2;
+
+    if (height && raw_size / height != stride) return 0;
+    blocks = raw_size / 65535 + 1;
+    z_size = raw_size + blocks * 5 + 6;
+    raw = malloc(raw_size);
+    z = malloc(z_size);
+    if (!raw || !z) {
+        free(raw);
+        free(z);
+        return 0;
+    }
+    for (y = 0; y < height; ++y) {
+        raw[(size_t)y * stride] = 0;
+        memcpy(raw + (size_t)y * stride + 1, rgba + (size_t)y * width * 4, (size_t)width * 4);
+    }
+    for (i = 0; i < raw_size; ++i) {
+        a = (a + raw[i]) % 65521;
+        b = (b + a) % 65521;
+    }
+    z[0] = 0x78;
+    z[1] = 0x01;
+    while (pos < raw_size || offset == 2) {
+        size_t n = raw_size - pos > 65535 ? 65535 : raw_size - pos;
+        z[offset++] = pos + n == raw_size;
+        z[offset++] = (unsigned char)n;
+        z[offset++] = (unsigned char)(n >> 8);
+        z[offset++] = (unsigned char)~n;
+        z[offset++] = (unsigned char)(~n >> 8);
+        memcpy(z + offset, raw + pos, n);
+        offset += n;
+        pos += n;
+        if (!n) break;
+    }
+    put_be32(z + offset, b << 16 | a);
+    offset += 4;
+
+    put_be32(header, width);
+    put_be32(header + 4, height);
+    header[8] = 8;
+    header[9] = 6;
+    header[10] = header[11] = header[12] = 0;
+    membuf_add(out, signature, 8);
+    png_chunk(out, "IHDR", header, 13);
+    png_chunk(out, "IDAT", z, offset);
+    png_chunk(out, "IEND", NULL, 0);
+    free(raw);
+    free(z);
+    return !out->failed;
+}
+
 #define GLTF_FPS 30.0f
 #define GLTF_MAX_FRAMES 20000
 #define GLTF_MAX_BUFFERS 16
@@ -655,14 +758,26 @@ static float finite_or_zero(float value)
    comma-separated by its own count. */
 struct gltf {
     struct membuf bin, accessors, views, meshes, nodes, scene, skins, samplers, channels;
-    unsigned accessor_count, mesh_count, node_count, scene_count, skin_count, channel_count;
+    struct membuf materials, textures, images, tex_samplers;
+    unsigned accessor_count, view_count, mesh_count, node_count, scene_count, skin_count,
+        channel_count, material_count, texture_count, image_count, tex_sampler_count;
+    /* The container being exported, and for each of its textures the glTF image
+       made from it (-1 until needed). */
+    const unsigned char *buffer;
+    size_t size;
+    int *image_of;
+    uint32_t container_textures;
+    struct listing *listing;
+    const char *label;
+    rom3ds_result error;
 };
 
 static int gltf_failed(const struct gltf *g)
 {
     return g->bin.failed | g->accessors.failed | g->views.failed | g->meshes.failed |
            g->nodes.failed | g->scene.failed | g->skins.failed | g->samplers.failed |
-           g->channels.failed;
+           g->channels.failed | g->materials.failed | g->textures.failed | g->images.failed |
+           g->tex_samplers.failed;
 }
 
 static void gltf_free(struct gltf *g)
@@ -676,6 +791,32 @@ static void gltf_free(struct gltf *g)
     free(g->skins.data);
     free(g->samplers.data);
     free(g->channels.data);
+    free(g->materials.data);
+    free(g->textures.data);
+    free(g->images.data);
+    free(g->tex_samplers.data);
+    free(g->image_of);
+}
+
+/* Pads the binary chunk to a multiple of four bytes, as accessors need. */
+static void gltf_align(struct gltf *g)
+{
+    static const unsigned char zeros[4] = {0, 0, 0, 0};
+    membuf_add(&g->bin, zeros, (4 - g->bin.size % 4) % 4);
+}
+
+/* Appends `bytes` of data to the binary chunk as its own view; returns the view's index. */
+static unsigned gltf_add_view(struct gltf *g, const void *data, size_t bytes, unsigned target)
+{
+    unsigned index = g->view_count++;
+
+    gltf_align(g);
+    membuf_printf(&g->views, "%s{\"buffer\":0,\"byteOffset\":%lu,\"byteLength\":%lu",
+                  index ? "," : "", (unsigned long)g->bin.size, (unsigned long)bytes);
+    if (target) membuf_printf(&g->views, ",\"target\":%u", target);
+    membuf_add(&g->views, "}", 1);
+    membuf_add(&g->bin, data, bytes);
+    return index;
 }
 
 /*
@@ -688,15 +829,11 @@ static unsigned gltf_add_accessor(struct gltf *g, const void *data, size_t bytes
                                   unsigned components, const float *min, const float *max)
 {
     unsigned index = g->accessor_count++, c;
-    const char *comma = index ? "," : "";
+    unsigned view = gltf_add_view(g, data, bytes, target);
 
-    membuf_printf(&g->views, "%s{\"buffer\":0,\"byteOffset\":%lu,\"byteLength\":%lu", comma,
-                  (unsigned long)g->bin.size, (unsigned long)bytes);
-    if (target) membuf_printf(&g->views, ",\"target\":%u", target);
-    membuf_add(&g->views, "}", 1);
-    membuf_add(&g->bin, data, bytes);
     membuf_printf(&g->accessors, "%s{\"bufferView\":%u,\"componentType\":%u,\"count\":%lu,"
-                  "\"type\":\"%s\"", comma, index, component_type, (unsigned long)count, type);
+                  "\"type\":\"%s\"", index ? "," : "", view, component_type,
+                  (unsigned long)count, type);
     if (components) {
         membuf_add(&g->accessors, ",\"min\":[", 8);
         for (c = 0; c < components; ++c)
@@ -870,6 +1007,110 @@ static rom3ds_result gltf_add_animation(struct gltf *g, const cmdl_model *model,
     return result;
 }
 
+/* Returns the glTF image made from level 0 of the container's texture `index`, or -1. */
+static int gltf_image(struct gltf *g, uint32_t index)
+{
+    bctex_info info;
+    struct membuf png = {0};
+    unsigned char *rgba;
+    uint32_t width, height;
+    rom3ds_result result;
+
+    if (g->image_of[index] != -1) return g->image_of[index];
+    result = bctex_parse_index(g->buffer, g->size, index, &info);
+    if (result == ROM3DS_OK) result = bctex_level_dimensions(&info, 0, &width, &height);
+    if (result != ROM3DS_OK) {
+        g->error = result;
+        return -1;
+    }
+    if ((uint64_t)width * height > MAX_TEXTURE_SIZE / 4) {
+        report_error(g->listing->log, "%s: texture %s is too large\n", g->label, info.name);
+        g->error = ROM3DS_INVALID_FORMAT;
+        return -1;
+    }
+    rgba = malloc((size_t)width * height * 4);
+    if (!rgba) {
+        g->error = ROM3DS_OUT_OF_MEMORY;
+        return -1;
+    }
+    result = bctex_decode(&info, 0, rgba, (size_t)width * height * 4);
+    if (result == ROM3DS_OK && !png_encode(&png, width, height, rgba))
+        result = ROM3DS_OUT_OF_MEMORY;
+    if (result == ROM3DS_OK) {
+        unsigned view = gltf_add_view(g, png.data, png.size, 0);
+        membuf_printf(&g->images, "%s{\"bufferView\":%u,\"mimeType\":\"image/png\"}",
+                      g->image_count ? "," : "", view);
+        g->image_of[index] = (int)g->image_count++;
+    }
+    g->error = result;
+    free(rgba);
+    free(png.data);
+    return g->image_of[index];
+}
+
+static unsigned gltf_wrap(cmdl_wrap wrap)
+{
+    return wrap == CMDL_WRAP_REPEAT ? 10497 : wrap == CMDL_WRAP_MIRRORED_REPEAT ? 33648 : 33071;
+}
+
+/*
+ * Appends material `index` of the model: its diffuse color, the texture of its
+ * chosen texture unit if it is in the container, culling, and blending when the
+ * blend function does not simply replace the framebuffer. Returns its index.
+ */
+static unsigned gltf_add_material(struct gltf *g, const cmdl_material *material, int mapper_index)
+{
+    const cmdl_material *mat = material;
+    unsigned index = g->material_count++;
+    int texture = -1;
+
+    if (mapper_index >= 0) {
+        const cmdl_texture_mapper *mapper = &mat->mappers[mapper_index];
+        uint32_t t;
+        for (t = 0; t < g->container_textures; ++t) {
+            bctex_info info;
+            int image;
+            g->error = bctex_parse_index(g->buffer, g->size, t, &info);
+            if (g->error != ROM3DS_OK) break;
+            if (!info.name || strcmp(info.name, mapper->texture_name) != 0)
+                continue;
+            image = gltf_image(g, t);
+            if (image >= 0) {
+                membuf_printf(&g->tex_samplers,
+                              "%s{\"magFilter\":%u,\"minFilter\":%u,\"wrapS\":%u,\"wrapT\":%u}",
+                              g->tex_sampler_count ? "," : "", mapper->mag_linear ? 9729 : 9728,
+                              mapper->min_linear ? 9729 : 9728, gltf_wrap(mapper->wrap_u),
+                              gltf_wrap(mapper->wrap_v));
+                membuf_printf(&g->textures, "%s{\"sampler\":%u,\"source\":%d}",
+                              g->texture_count ? "," : "", g->tex_sampler_count++, image);
+                texture = (int)g->texture_count++;
+            }
+            break;
+        }
+        if (t == g->container_textures)
+            report_error(g->listing->log, "%s: texture %s is not embedded; material %s is untextured\n",
+                         g->label, mapper->texture_name, mat->name);
+    } else if (mat->mapper_used[0] || mat->mapper_used[1] || mat->mapper_used[2]) {
+        report_error(g->listing->log, "%s: material %s has no supported texture coordinates\n",
+                     g->label, mat->name);
+    }
+    membuf_printf(&g->materials, "%s{\"name\":\"", index ? "," : "");
+    membuf_add_name(&g->materials, mat->name);
+    membuf_printf(&g->materials, "\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[%.9g,%.9g,%.9g,%.9g]",
+                  mat->diffuse[0], mat->diffuse[1], mat->diffuse[2], mat->diffuse[3]);
+    if (texture >= 0) membuf_printf(&g->materials, ",\"baseColorTexture\":{\"index\":%d}", texture);
+    membuf_printf(&g->materials, ",\"metallicFactor\":0,\"roughnessFactor\":1},\"doubleSided\":%s,"
+                  "\"alphaMode\":\"%s\"}", mat->face_culling == 1 ? "false" : "true",
+                  (mat->blend_function >> 20 & 0xf) ? "BLEND" : "OPAQUE");
+    return index;
+}
+
+static void gltf_texcoord(float out[2], const float uv[4], const float *t)
+{
+    out[0] = t ? t[0] * uv[0] + t[1] * uv[1] + t[3] : uv[0];
+    out[1] = 1.0f - (t ? t[4] * uv[0] + t[5] * uv[1] + t[7] : uv[1]);
+}
+
 /*
  * Adds the visible meshes of a model. Submeshes with skinning get joints and
  * weights and a node that refers to the model's skin (created on first use);
@@ -878,27 +1119,77 @@ static rom3ds_result gltf_add_animation(struct gltf *g, const cmdl_model *model,
 static rom3ds_result gltf_add_meshes(struct gltf *g, const cmdl_model *model, unsigned first_bone)
 {
     int skin = -1;
+    int *material_of = malloc(((size_t)model->material_count * 2 + 1) * sizeof *material_of);
     uint32_t m, j;
+    size_t slot;
     rom3ds_result result = ROM3DS_OK;
+
+    if (!material_of) return ROM3DS_OUT_OF_MEMORY;
+    for (slot = 0; slot < (size_t)model->material_count * 2; ++slot) material_of[slot] = -1;
 
     for (m = 0; m < model->mesh_count && result == ROM3DS_OK; ++m) {
         cmdl_mesh mesh;
+        cmdl_material material;
         cmdl_shape shape;
         cmdl_vertex_buffer buffers[GLTF_MAX_BUFFERS];
-        float *positions, *normals;
+        float *positions, *normals, *uvs;
         uint32_t b, v;
 
         if (cmdl_get_mesh(model, m, &mesh) != ROM3DS_OK || !mesh.visible ||
             cmdl_get_shape(model, mesh.shape_index, &shape) != ROM3DS_OK || !shape.vertex_count)
             continue;
-        if (shape.vertex_buffer_count > GLTF_MAX_BUFFERS) return ROM3DS_INVALID_FORMAT;
+        const cmdl_vertex_buffer *uv_buffer = NULL;
+        const cmdl_attribute *uv_attribute = NULL;
+        int mapper_index = -1;
+        result = cmdl_get_material(model, mesh.material_index, &material);
+        if (result != ROM3DS_OK) break;
+        if (shape.vertex_buffer_count > GLTF_MAX_BUFFERS) {
+            result = ROM3DS_INVALID_FORMAT;
+            break;
+        }
         for (b = 0; b < shape.vertex_buffer_count; ++b)
             if ((result = cmdl_get_vertex_buffer(model, mesh.shape_index, b, &buffers[b])) !=
                 ROM3DS_OK)
-                return result;
-        positions = malloc((size_t)shape.vertex_count * 6 * sizeof *positions);
-        if (!positions) return ROM3DS_OUT_OF_MEMORY;
+                break;
+        if (result != ROM3DS_OK) break;
+        for (b = 0; b < CMDL_MAPPER_COUNT; ++b) {
+            uint32_t vb;
+            if (!material.mapper_used[b] || material.coord_mapping[b] != 0 ||
+                material.coord_source[b] >= 3 ||
+                (mapper_index >= 0 &&
+                 strcmp(material.mappers[b].texture_name, material.name) != 0))
+                continue;
+            for (vb = 0; vb < shape.vertex_buffer_count; ++vb) {
+                uint32_t a;
+                for (a = 0; a < buffers[vb].attribute_count; ++a) {
+                    if (buffers[vb].attributes[a].usage ==
+                        CMDL_TEXCOORD0 + material.coord_source[b]) {
+                        uv_buffer = &buffers[vb];
+                        uv_attribute = &buffers[vb].attributes[a];
+                        mapper_index = (int)b;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!uv_attribute) {
+            for (b = 0; b < shape.vertex_buffer_count && !uv_attribute; ++b) {
+                uint32_t a;
+                for (a = 0; a < buffers[b].attribute_count; ++a)
+                    if (buffers[b].attributes[a].usage == CMDL_TEXCOORD0) {
+                        uv_buffer = &buffers[b];
+                        uv_attribute = &buffers[b].attributes[a];
+                        break;
+                    }
+            }
+        }
+        positions = malloc((size_t)shape.vertex_count * 8 * sizeof *positions);
+        if (!positions) {
+            result = ROM3DS_OUT_OF_MEMORY;
+            break;
+        }
         normals = positions + (size_t)shape.vertex_count * 3;
+        uvs = positions + (size_t)shape.vertex_count * 6;
 
         for (j = 0; j < shape.submesh_count && result == ROM3DS_OK; ++j) {
             cmdl_submesh submesh, plain;
@@ -941,6 +1232,15 @@ static rom3ds_result gltf_add_meshes(struct gltf *g, const cmdl_model *model, un
                                  shape.position_offset, NULL, 0, p, n);
                 memcpy(positions + (size_t)v * 3, p, sizeof p);
                 memcpy(normals + (size_t)v * 3, n, sizeof n);
+                if (uv_attribute) {
+                    float uv[4];
+                    if (!cmdl_read_attribute(uv_buffer, uv_attribute, v, uv)) {
+                        result = ROM3DS_INVALID_FORMAT;
+                        break;
+                    }
+                    gltf_texcoord(uvs + (size_t)v * 2, uv,
+                                  mapper_index >= 0 ? material.coord_transform[mapper_index] : NULL);
+                }
                 if (skinned) {
                     uint32_t bones[4] = {0, 0, 0, 0};
                     float w[4] = {0, 0, 0, 0}, sum = 0.0f;
@@ -963,6 +1263,12 @@ static rom3ds_result gltf_add_meshes(struct gltf *g, const cmdl_model *model, un
                 }
             }
 
+            if (result != ROM3DS_OK) {
+                free(indices_data.data);
+                free(joints.data);
+                free(weights.data);
+                break;
+            }
             position_accessor = gltf_add_floats(g, positions, shape.vertex_count, 3, 34962, 1);
             normal_accessor = gltf_add_floats(g, normals, shape.vertex_count, 3, 34962, 0);
             membuf_printf(&g->meshes, "%s{\"name\":\"", g->mesh_count ? "," : "");
@@ -971,6 +1277,9 @@ static rom3ds_result gltf_add_meshes(struct gltf *g, const cmdl_model *model, un
             membuf_add_name(&g->meshes, mesh.name);
             membuf_printf(&g->meshes, "_%u\",\"primitives\":[{\"attributes\":{\"POSITION\":%u,"
                           "\"NORMAL\":%u", j, position_accessor, normal_accessor);
+            if (uv_attribute)
+                membuf_printf(&g->meshes, ",\"TEXCOORD_0\":%u",
+                              gltf_add_floats(g, uvs, shape.vertex_count, 2, 34962, 0));
             if (skinned) {
                 unsigned joints_accessor = gltf_add_accessor(g, joints.data, joints.size, 34962,
                                                              5123, shape.vertex_count, "VEC4", 0,
@@ -984,7 +1293,16 @@ static rom3ds_result gltf_add_meshes(struct gltf *g, const cmdl_model *model, un
             index_accessor = gltf_add_accessor(g, indices_data.data, indices_data.size, 34963,
                                                5125, (uint32_t)index_count, "SCALAR", 0, NULL,
                                                NULL);
-            membuf_printf(&g->meshes, "},\"indices\":%u,\"mode\":4}]}", index_accessor);
+            {
+                int have_uv = uv_attribute && mapper_index >= 0;
+                size_t material_slot = (size_t)mesh.material_index * 2 + (unsigned)have_uv;
+                if (material_of[material_slot] < 0)
+                    material_of[material_slot] =
+                        (int)gltf_add_material(g, &material, have_uv ? mapper_index : -1);
+                membuf_printf(&g->meshes, "},\"indices\":%u,\"material\":%d,\"mode\":4}]}",
+                              index_accessor, material_of[material_slot]);
+                if (g->error != ROM3DS_OK) result = g->error;
+            }
 
             if (skinned && skin < 0) {
                 uint32_t i;
@@ -1007,6 +1325,7 @@ static rom3ds_result gltf_add_meshes(struct gltf *g, const cmdl_model *model, un
         }
         free(positions);
     }
+    free(material_of);
     return result;
 }
 
@@ -1014,8 +1333,9 @@ static rom3ds_result gltf_add_meshes(struct gltf *g, const cmdl_model *model, un
  * Writes the visible meshes of every model of a CGFX container to one binary
  * glTF (.glb) file: bind-pose geometry, the skeleton and skinning of models
  * that have one, and, if an animation is named, that skeletal animation
- * sampled at every frame. Model transforms, materials and texture coordinates
- * are not written.
+ * sampled at every frame. Materials are reduced to a diffuse color, one
+ * UV-mapped texture and sampler, culling and blending; other texture units,
+ * lighting and model transforms are not written.
  */
 static rom3ds_result export_gltf(struct listing *listing, const char *label,
                                  const unsigned char *buffer, size_t size)
@@ -1035,6 +1355,11 @@ static rom3ds_result export_gltf(struct listing *listing, const char *label,
     if (result != ROM3DS_OK || !info.counts[BCRES_MODELS] ||
         (listing->filter && !inside(label, listing->filter)))
         return result;
+    g.buffer = buffer;
+    g.size = size;
+    g.container_textures = info.counts[BCRES_TEXTURES];
+    g.listing = listing;
+    g.label = label;
     listing->matched = 1;
     listing->exported = 1;
     if (listing->export_animation) {
@@ -1057,6 +1382,9 @@ static rom3ds_result export_gltf(struct listing *listing, const char *label,
         }
         frames = (uint32_t)ceilf(anim.frame_count) + 1;
     }
+    g.image_of = malloc(((size_t)g.container_textures + 1) * sizeof *g.image_of);
+    if (!g.image_of) return ROM3DS_OUT_OF_MEMORY;
+    for (i = 0; i < g.container_textures; ++i) g.image_of[i] = -1;
 
     for (i = 0; i < info.counts[BCRES_MODELS] && result == ROM3DS_OK; ++i) {
         cmdl_model model;
@@ -1103,6 +1431,16 @@ static rom3ds_result export_gltf(struct listing *listing, const char *label,
         membuf_add(&json, g.nodes.data, g.nodes.size);
         membuf_printf(&json, "],\"meshes\":[");
         membuf_add(&json, g.meshes.data, g.meshes.size);
+        membuf_printf(&json, "],\"materials\":[");
+        membuf_add(&json, g.materials.data, g.materials.size);
+        if (g.texture_count) {
+            membuf_printf(&json, "],\"textures\":[");
+            membuf_add(&json, g.textures.data, g.textures.size);
+            membuf_printf(&json, "],\"images\":[");
+            membuf_add(&json, g.images.data, g.images.size);
+            membuf_printf(&json, "],\"samplers\":[");
+            membuf_add(&json, g.tex_samplers.data, g.tex_samplers.size);
+        }
         if (g.skin_count) {
             membuf_printf(&json, "],\"skins\":[");
             membuf_add(&json, g.skins.data, g.skins.size);
@@ -1146,10 +1484,14 @@ static rom3ds_result export_gltf(struct listing *listing, const char *label,
                 fwrite(chunk, 1, sizeof chunk, f);
                 fwrite(g.bin.data, 1, g.bin.size, f);
                 fwrite(zeros, 1, bin_padding, f);
-                if (ferror(f) | (fclose(f) == EOF)) {
-                    report_error(listing->log, "%s: cannot write the file\n",
-                                 listing->export_path);
-                    ++listing->failures;
+                {
+                    int write_failed = ferror(f);
+                    if (fclose(f) == EOF) write_failed = 1;
+                    if (write_failed) {
+                        report_error(listing->log, "%s: cannot write the file\n",
+                                     listing->export_path);
+                        ++listing->failures;
+                    }
                 }
             }
         }
@@ -1179,6 +1521,77 @@ static rom3ds_result print_cgfx_textures(struct listing *listing, const char *la
         print_name(info.name);
         if (putchar('\n') == EOF) listing->error = ROM3DS_IO_ERROR;
     }
+    return result;
+}
+
+static int write_png(const char *path, uint32_t width, uint32_t height,
+                     const unsigned char *rgba)
+{
+    struct membuf png = {0};
+    FILE *f;
+    int ok;
+
+    if (!png_encode(&png, width, height, rgba)) {
+        free(png.data);
+        errno = ENOMEM;
+        return 0;
+    }
+    f = fopen(path, "wb");
+    ok = f && fwrite(png.data, 1, png.size, f) == png.size;
+    if (f) {
+        int write_failed = ferror(f);
+        if (fclose(f) == EOF) write_failed = 1;
+        if (write_failed) ok = 0;
+    }
+    free(png.data);
+    return ok;
+}
+
+/* Decodes one texture of the requested container to a PNG file. */
+static rom3ds_result export_texture(struct listing *listing, const char *label,
+                                    const unsigned char *buffer, size_t size)
+{
+    bcres_info counts;
+    bctex_info info;
+    uint32_t width, height;
+    unsigned char *rgba;
+    rom3ds_result result = bcres_parse(buffer, size, &counts);
+
+    if (result != ROM3DS_OK || !counts.counts[BCRES_TEXTURES] ||
+        (listing->filter && !inside(label, listing->filter)))
+        return result;
+    listing->matched = 1;
+    listing->exported = 1;
+    if (listing->texture_index >= counts.counts[BCRES_TEXTURES])
+        result = ROM3DS_INVALID_ARGUMENT;
+    else
+        result = bctex_parse_index(buffer, size, listing->texture_index, &info);
+    if (result == ROM3DS_OK)
+        result = bctex_level_dimensions(&info, listing->texture_level, &width, &height);
+    if (result == ROM3DS_INVALID_ARGUMENT) {
+        report_error(listing->log, "%s: no texture %u level %u\n", label,
+                     listing->texture_index, listing->texture_level);
+        ++listing->failures;
+        return ROM3DS_OK;
+    }
+    if (result != ROM3DS_OK) return result;
+    if ((uint64_t)width * height > MAX_TEXTURE_SIZE / 4) {
+        report_error(listing->log, "%s: texture is too large\n", label);
+        ++listing->failures;
+        return ROM3DS_OK;
+    }
+    rgba = malloc((size_t)width * height * 4);
+    if (!rgba) return ROM3DS_OUT_OF_MEMORY;
+    result = bctex_decode(&info, listing->texture_level, rgba, (size_t)width * height * 4);
+    if (result == ROM3DS_OK && !write_png(listing->export_path, width, height, rgba)) {
+        report_error(listing->log, "%s: cannot write the file: %s\n", listing->export_path,
+                     strerror(errno));
+        ++listing->failures;
+    } else if (result == ROM3DS_OK) {
+        printf("%s#%u %ux%u %s level=%u\n", label, listing->texture_index, width, height,
+               bctex_format_name(info.format), listing->texture_level);
+    }
+    free(rgba);
     return result;
 }
 
@@ -1365,6 +1778,8 @@ static void scan_models(struct listing *listing, const char *label,
         result = describe_meshes(listing, label, buffer, size);
     } else if (listing->anim_info) {
         result = describe_animations(listing, label, buffer, size);
+    } else if (listing->export_texture) {
+        result = export_texture(listing, label, buffer, size);
     } else if (listing->export_gltf) {
         result = export_gltf(listing, label, buffer, size);
     } else if (listing->pose_info) {
@@ -1541,6 +1956,7 @@ int main(int argc, char **argv)
         strcmp(argv[1], "--anim-info") != 0 &&
         strcmp(argv[1], "--pose-info") != 0 &&
         strcmp(argv[1], "--export-gltf") != 0 &&
+        strcmp(argv[1], "--export-texture") != 0 &&
         strcmp(argv[1], "--bcres-info") != 0) {
         rom_path = argv[1];
     } else if (argc == 3 && strcmp(argv[1], "--textures") == 0) {
@@ -1600,6 +2016,24 @@ int main(int argc, char **argv)
         listing.filter = argv[3];
         listing.export_path = argv[4];
         if (argc >= 6) listing.export_animation = argv[5];
+    } else if (argc >= 5 && argc <= 7 && strcmp(argv[1], "--export-texture") == 0) {
+        char *end;
+        unsigned long value;
+        listing.models = 1;
+        listing.export_texture = 1;
+        rom_path = argv[2];
+        listing.filter = argv[3];
+        listing.export_path = argv[4];
+        if (argc >= 6) {
+            value = strtoul(argv[5], &end, 10);
+            if (!*argv[5] || *end || value > UINT32_MAX) rom_path = NULL;
+            listing.texture_index = (uint32_t)value;
+        }
+        if (argc == 7) {
+            value = strtoul(argv[6], &end, 10);
+            if (!*argv[6] || *end || value > UINT32_MAX) rom_path = NULL;
+            listing.texture_level = (uint32_t)value;
+        }
     } else if ((argc == 3 || argc == 4) && strcmp(argv[1], "--bcres-info") == 0) {
         listing.models = 1;
         listing.bcres_info = 1;
@@ -1621,15 +2055,15 @@ int main(int argc, char **argv)
         return 1;
     }
     if (argc == 2 && strcmp(argv[1], "--help") == 0) {
-        printf(USAGE, argv[0], argv[0]);
+        printf(USAGE, argv[0], argv[0], argv[0]);
         goto done;
     }
     if (!rom_path) {
-        report_error(log, USAGE, argv[0], argv[0]);
+        report_error(log, USAGE, argv[0], argv[0], argv[0]);
         status = 1;
         goto done;
     }
-    if (listing.export_gltf && (same_file(listing.export_path, rom_path) != 0 ||
+    if ((listing.export_gltf || listing.export_texture) && (same_file(listing.export_path, rom_path) != 0 ||
                                same_file(listing.export_path, ERROR_LOG) != 0 ||
                                strcmp(listing.export_path, ERROR_LOG) == 0)) {
         report_error(log, "Cannot overwrite %s: it is the input image or the error log\n",

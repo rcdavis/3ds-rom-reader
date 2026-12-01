@@ -3,8 +3,8 @@
 A C99 static library for browsing and reading raw files from the application
 RomFS in an **unencrypted** 3DS cartridge image (`.3ds`/CCI). Encrypted NCCH
 partitions are rejected; decrypt your own image separately. The library does
-not decode game-specific asset formats beyond parsing `.bctex` metadata (see
-below), read other partitions, or verify cryptographic signatures or IVFC
+not decode game-specific asset formats beyond textures (see below), read other
+partitions, or verify cryptographic signatures or IVFC
 hashes. Treat ROM contents as untrusted.
 
 ## CMake
@@ -76,12 +76,31 @@ if (bctex_parse(buffer, size, &info) == ROM3DS_OK)
 `bctex_info` provides the name, dimensions, mip level count, pixel format, and
 a pointer to the raw pixel data (`data`, `data_size`). `name` and `data` point
 into your buffer, so keep it alive while using them. The pixel data is not
-decoded: it remains in the console's 8x8 tiled layout, with ETC1/ETC1A4 data
-still compressed. `bctex_parse` describes the first texture of a file
+decoded by `bctex_parse`: it remains in the console's 8x8 tiled layout, with
+ETC1/ETC1A4 data still compressed. `bctex_parse` describes the first texture of a file
 (`texture_count` reports how many it declares) and `bctex_parse_index` any
 other, such as the textures inside a `.bcres`. For a cube map, `face_count` is
 6 and `data` points to the first face. Malformed or truncated input
 returns `ROM3DS_INVALID_FORMAT`.
+
+`bctex_decode` converts a mip level of the first face to 8-bit RGBA, top row
+first, for every format (RGBA8, RGB8, RGBA5551, RGB565, RGBA4, LA8, HILO8, L8,
+A8, LA4, L4, A4, ETC1, ETC1A4). `bctex_level_dimensions` gives the level's size:
+the width and height halved per level, never below 1.
+
+```c
+uint32_t w, h;
+if (bctex_level_dimensions(&info, 0, &w, &h) == ROM3DS_OK) {
+    unsigned char *rgba = malloc((size_t)w * h * 4);
+    if (rgba && bctex_decode(&info, 0, rgba, (size_t)w * h * 4) == ROM3DS_OK)
+        use(rgba, w, h);
+    free(rgba);
+}
+```
+
+Luminance formats replicate to red, green and blue, A8 has black colour, and
+HILO8 puts its two bytes in red and green. The channel layouts follow the
+PICA200 formats and were checked visually against the game's textures.
 
 ## Archives and models
 
@@ -203,8 +222,8 @@ Titles of all 16 language slots are converted to UTF-8. `small_icon` (24x24) and
 ## CMDL mesh data
 
 `3dscmdl.h` reads the geometry of a model inside a CGFX container (the same
-buffer `bcres_parse` takes). `cmdl_open` validates every offset, vertex buffer
-and index up front, so the getters cannot fail for in-range indexes:
+buffer `bcres_parse` takes). `cmdl_open` validates geometry and skeleton
+offsets, vertex buffers and indices up front:
 
 ```c
 cmdl_model model;
@@ -218,6 +237,10 @@ if (cmdl_open(buffer, size, 0, &model) == ROM3DS_OK) {
 
     cmdl_bone bone;
     cmdl_get_bone(&model, 0, &bone);            /* name, parent, TRS, matrices */
+    cmdl_material material;
+    if (cmdl_get_material(&model, 0, &material) == ROM3DS_OK) {
+        /* diffuse color, texture references, samplers and UV mappings */
+    }
 }
 ```
 
@@ -227,7 +250,9 @@ the root and every parent coming before its children) are supported. A
 submesh's bone table maps the bone indices in vertex data to skeleton bones.
 Bone matrices are returned as stored (3x4, row-major). The stored world
 matrices of this ROM are usually not the composition of parent and local
-matrices (see "Posing" below for that). Material contents are not parsed.
+matrices (see "Posing" below for that). `cmdl_get_material` separately
+validates and reads diffuse color, texture mappers and coordinate descriptors,
+culling, and raw blend registers.
 
 ## CANM animations
 
@@ -382,6 +407,15 @@ files inside archives), one `label#index` line each:
 ./build/viewer-cli/3dsrom-viewer --cgfx-textures "path/to/game.3ds"
 ```
 
+To decode one of those textures to a PNG file (by index, default 0, and mip
+level, default 0):
+
+```sh
+./build/viewer-cli/3dsrom-viewer --export-texture "path/to/game.3ds" "/us/demo/006.zrc!demo/mdl.arc/mdl/22.bcres" face.png 3
+```
+
+An existing output file is overwritten (but never the ROM or the error log).
+
 To list the geometry of every model (meshes, shapes, bones, vertices,
 triangles), or the full detail, including every bone, of the models whose label
 contains a path:
@@ -421,9 +455,14 @@ optionally one of the skeletal animations in the same container:
 Each submesh becomes one glTF mesh and node. Models with a skeleton get bone
 nodes, a skin (joints, inverse bind matrices, `JOINTS_0`/`WEIGHTS_0`) and, if an
 animation is named, translation, rotation and scale channels sampled at every
-frame at an assumed 30 frames per second.
-Model transforms, materials and texture coordinates are not written. An
-existing output file is overwritten (but never the ROM or the error log).
+frame at an assumed 30 frames per second. Materials include diffuse color,
+an embedded PNG for one UV-mapped texture, its coordinate transform and
+sampler, and approximate culling and blending. The exporter prefers a
+texture whose name matches the material, otherwise the first UV-mapped unit.
+Other texture units, texture combiners, alpha tests, lighting, model transforms
+and external textures are not exported. Clamp-to-border is approximated by
+clamp-to-edge. UV vertical orientation is not yet independently verified.
+An existing output file is overwritten (but never the ROM or the error log).
 
 To list the 3D models, the viewer searches every `.bcres` file, and every
 `.arc` and `.zrc` archive (including archives nested inside archives), for
