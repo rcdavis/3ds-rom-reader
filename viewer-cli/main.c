@@ -7,6 +7,7 @@
 #include "3dspose.h"
 #include "3dscsar.h"
 #include "3dscwav.h"
+#include "3dscwsd.h"
 #include "wave_export.h"
 #include "3dssmdh.h"
 #include "3dsmsbt.h"
@@ -1754,11 +1755,123 @@ static rom3ds_result print_csar(struct listing *listing, const char *label,
     return ROM3DS_OK;
 }
 
+/* A named wave sound and the wave it plays. */
+struct wave_name {
+    uint32_t file, wave;
+    const char *name;
+};
+
 struct wave_scan {
     struct listing *listing;
     const char *label;
     int found;
+    struct wave_name *names;
+    size_t name_count, name_capacity;
 };
+
+static int compare_wave_names(const void *a, const void *b)
+{
+    const struct wave_name *x = a, *y = b;
+    if (x->file != y->file) return x->file < y->file ? -1 : 1;
+    if (x->wave != y->wave) return x->wave < y->wave ? -1 : 1;
+    return strcmp(x->name, y->name);
+}
+
+static int add_wave_name(struct wave_scan *scan, uint32_t file, uint32_t wave,
+                         const char *name)
+{
+    if (scan->name_count == scan->name_capacity) {
+        size_t capacity = scan->name_capacity ? scan->name_capacity * 2 : 64;
+        struct wave_name *names;
+        if (capacity > SIZE_MAX / sizeof(*names) ||
+            !(names = realloc(scan->names, capacity * sizeof(*names))))
+            return 0;
+        scan->names = names;
+        scan->name_capacity = capacity;
+    }
+    scan->names[scan->name_count].file = file;
+    scan->names[scan->name_count].wave = wave;
+    scan->names[scan->name_count++].name = name;
+    return 1;
+}
+
+/* Records the name of one wave sound under each wave its CWSD entry plays. */
+static rom3ds_result name_sound_waves(struct wave_scan *scan,
+                                      const csar_info *info,
+                                      const csar_sound *sound)
+{
+    csar_file file;
+    cwsd_info data;
+    uint32_t note, notes;
+    rom3ds_result result = csar_file_at(info, sound->file_index, &file);
+
+    /* A CWSD stored in a group outside this archive cannot be followed. */
+    if (result != ROM3DS_OK || !file.data) return result;
+    result = cwsd_parse(file.data, (size_t)file.size, &data);
+    if (result == ROM3DS_OK)
+        result = cwsd_note_count(&data, sound->wave_sound_index, &notes);
+    for (note = 0; result == ROM3DS_OK && note < notes; note++) {
+        cwsd_wave_id id;
+        uint32_t archive;
+        result = cwsd_note_wave(&data, sound->wave_sound_index, note, &id);
+        if (result == ROM3DS_OK)
+            result = csar_wave_archive_file(info, id.wave_archive_index, &archive);
+        if (result == ROM3DS_OK &&
+            !add_wave_name(scan, archive, id.wave_index, sound->name))
+            result = ROM3DS_OUT_OF_MEMORY;
+    }
+    return result;
+}
+
+static void collect_wave_names(struct wave_scan *scan, const csar_info *info)
+{
+    uint32_t i, failed = 0;
+
+    if (!info->strings) return;
+    for (i = 0; i < info->sound_count; i++) {
+        csar_sound sound;
+        rom3ds_result result = csar_sound_at(info, i, &sound);
+        if (result == ROM3DS_OK && sound.type == CSAR_SOUND_WAVE && sound.name)
+            result = name_sound_waves(scan, info, &sound);
+        if (result == ROM3DS_OUT_OF_MEMORY) {
+            scan->listing->error = result;
+            return;
+        }
+        if (result != ROM3DS_OK) ++failed;
+    }
+    if (failed) {
+        report_error(scan->listing->log, "%s: cannot name the waves of %u sound(s)\n",
+                     scan->label, failed);
+        ++scan->listing->failures;
+    }
+    if (scan->name_count)
+        qsort(scan->names, scan->name_count, sizeof(*scan->names),
+              compare_wave_names);
+}
+
+/* Prints ` name=A,B` for the sounds that play a wave, if any are known. */
+static void print_wave_names(const struct wave_scan *scan, uint32_t file,
+                             uint32_t wave)
+{
+    size_t low = 0, high = scan->name_count, first;
+
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        const struct wave_name *entry = &scan->names[middle];
+        if (entry->file < file || (entry->file == file && entry->wave < wave))
+            low = middle + 1;
+        else
+            high = middle;
+    }
+    for (first = low; low < scan->name_count && scan->names[low].file == file &&
+                      scan->names[low].wave == wave; low++) {
+        if (low > first && strcmp(scan->names[low].name,
+                                  scan->names[low - 1].name) == 0)
+            continue;
+        fputs(low == first ? " name=" : ",", stdout);
+        print_name(scan->names[low].name);
+    }
+}
 
 static void report_wave(struct wave_scan *scan, uint32_t file, uint32_t wave,
                         rom3ds_result result)
@@ -1791,11 +1904,15 @@ static int print_wave_archive(const csar_file *file, void *user)
         if (result == ROM3DS_OK) result = cwav_parse(data, size, &info);
         if (result != ROM3DS_OK) {
             report_wave(scan, file->index, i, result);
-        } else if (printf("%s file=%u wave=%u %s %uHz channels=%u frames=%u loop=%s\n",
-                          scan->label, file->index, i,
-                          cwav_encoding_name(info.encoding), info.sample_rate,
-                          info.channels, info.sample_count,
-                          info.loops ? "yes" : "no") < 0) {
+            continue;
+        }
+        printf("%s file=%u wave=%u %s %uHz channels=%u frames=%u loop=%s",
+               scan->label, file->index, i, cwav_encoding_name(info.encoding),
+               info.sample_rate, info.channels, info.sample_count,
+               info.loops ? "yes" : "no");
+        print_wave_names(scan, file->index, i);
+        putchar('\n');
+        if (ferror(stdout)) {
             scan->listing->error = ROM3DS_IO_ERROR;
             return 1;
         }
@@ -1833,7 +1950,7 @@ static int export_archive_wave(const csar_file *file, void *user)
 static rom3ds_result scan_waves(struct listing *listing, const char *label,
                                 const unsigned char *buffer, size_t size)
 {
-    struct wave_scan scan = {listing, label, 0};
+    struct wave_scan scan = {listing, label, 0, NULL, 0, 0};
     csar_info info;
     rom3ds_result result;
 
@@ -1843,8 +1960,13 @@ static rom3ds_result scan_waves(struct listing *listing, const char *label,
     result = csar_parse(buffer, size, &info);
     if (result != ROM3DS_OK) return result;
     listing->matched = 1;
-    if (!listing->export_wave)
-        return csar_list_files(&info, print_wave_archive, &scan);
+    if (!listing->export_wave) {
+        collect_wave_names(&scan, &info);
+        if (listing->error == ROM3DS_OK)
+            result = csar_list_files(&info, print_wave_archive, &scan);
+        free(scan.names);
+        return result;
+    }
     listing->exported = 1;
     result = csar_list_files(&info, export_archive_wave, &scan);
     if (result == ROM3DS_OK && !scan.found) {
