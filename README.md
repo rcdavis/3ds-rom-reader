@@ -167,7 +167,7 @@ looped automatically; `loop_start` and `sample_count` provide the loop range.
 IMA ADPCM returns `ROM3DS_UNSUPPORTED`. Inconsistent block sizes or sample
 counts return `ROM3DS_INVALID_FORMAT`; the metadata parser can still inspect
 such streams. CSAR archives can be listed as described below, but their
-embedded sound formats and `.moflex` video are not decoded.
+embedded sound formats are not decoded.
 
 ## MOFLEX video
 
@@ -230,8 +230,60 @@ next call or close. The limit covers retained payload allocations across all
 video streams, including the returned frame; exceeding it returns
 `ROM3DS_LIMIT_EXCEEDED`. An unfinished video frame at EOF is invalid.
 Close the assembler and reopen the reader after an iteration error.
-The assembled data remains encoded: Mobiclip video and MOFLEX audio are not
-decoded.
+The assembled data remains encoded. MOFLEX audio is not decoded.
+
+### Mobiclip decoding
+
+The optional FFmpeg-backed decoder converts assembled Mobiclip frames to
+8-bit YUV420P. Install FFmpeg development packages for `libavcodec` and
+`libavutil` with the Mobiclip decoder enabled, plus `pkg-config`, then build:
+
+```sh
+cmake -S . -B build -DROM3DS_ENABLE_MOBICLIP=ON
+cmake --build build
+```
+
+For FetchContent, set `ROM3DS_ENABLE_MOBICLIP` before
+`FetchContent_MakeAvailable`, and link to `3dsrom::mobiclip`. This target also
+links `3dsrom::3dsrom`; the default build remains independent of FFmpeg.
+
+```c
+#include <3dsmobiclip.h>
+
+/* movie was opened with moflex_open; stream_id selects a video stream. */
+mobiclip_decoder *decoder = NULL;
+moflex_video_assembler *assembler = NULL;
+moflex_video_frame encoded;
+mobiclip_image image;
+int available;
+rom3ds_result result = mobiclip_decoder_open(&movie.streams[stream_id],
+                                              4096 * 4096, &decoder);
+if (result == ROM3DS_OK)
+    result = moflex_video_assembler_open(&movie, 16 * 1024 * 1024, &assembler);
+while (result == ROM3DS_OK) {
+    result = moflex_video_assembler_next(assembler, &encoded, &available);
+    if (result != ROM3DS_OK || !available) break;
+    if (encoded.stream.id != stream_id) continue;
+    result = mobiclip_decoder_decode(decoder, &encoded, &image);
+    if (result == ROM3DS_OK)
+        use_yuv420p(image.planes, image.strides, image.width, image.height);
+}
+moflex_video_assembler_close(assembler);
+mobiclip_decoder_close(decoder);
+/* Check result for errors. */
+```
+
+Use one decoder per video stream, starting at its first frame and feeding frames
+in order: predicted frames depend on earlier frames. Returned Y, U, and V
+planes and signed row strides are valid until the decoder's next call or
+close. A descriptor change requires a new decoder starting at a keyframe.
+The pixel limit bounds image dimensions; the assembler has a separate
+encoded-data limit. A missing Mobiclip decoder returns `ROM3DS_UNSUPPORTED`.
+There is no RGB conversion, playback, or MOFLEX audio decoding.
+
+This optional target links to FFmpeg, which is distributed under LGPL or GPL
+depending on its build. Distributors must comply with the applicable FFmpeg
+license; see [FFmpeg's licensing guidance](https://ffmpeg.org/legal.html).
 
 ## MSBT messages
 
