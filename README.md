@@ -243,6 +243,7 @@ cmake -S . -B build -DROM3DS_ENABLE_MOBICLIP=ON
 cmake --build build
 ```
 
+For the top-level CLI build, `libavformat` development files are also required.
 For FetchContent, set `ROM3DS_ENABLE_MOBICLIP` before
 `FetchContent_MakeAvailable`, and link to `3dsrom::mobiclip`. This target also
 links `3dsrom::3dsrom`; the default build remains independent of FFmpeg.
@@ -515,9 +516,26 @@ To list standalone `.moflex` videos or inspect their initial stream descriptors:
 Video information includes stream IDs, codecs, dimensions and frame rates,
 stereo layout, and audio rates and channels when available. It reads initial
 descriptors only: later descriptor changes are not shown, fragments are not
-validated, and duration is not calculated. Video and audio are not decoded.
+validated, and duration is not calculated. This command does not decode media.
 Malformed initial descriptors are reported on stderr and in the error log;
 the listing continues and exits nonzero.
+
+With `ROM3DS_ENABLE_MOBICLIP=ON`, export a standalone MOFLEX video as a
+video-only, lossless FFV1 Matroska file:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --export-video "path/to/game.3ds" \
+    "/us/movie/Advertise.moflex" movie.mkv
+# Optionally add a stream ID (0–255) after the output path.
+```
+
+The path must exactly match a RomFS file. By default the first video stream is
+selected. For left-first or right-first interleaved stereo, both views are
+decoded but only the left is written, at half the stored frame rate. Other
+stereo layouts and rotation are not supported. Output uses the declared
+constant frame rate; presentation timestamps are not reconstructed. Audio is
+not exported. An existing output is overwritten (but never the input ROM or
+the error log); an error during writing can leave a partial output.
 
 To print every message, the viewer searches the archives for `MsgStdBn` files
 and prints `file-label message-label<TAB>text`, with newlines shown as `\n`:

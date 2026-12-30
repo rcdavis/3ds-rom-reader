@@ -24,6 +24,8 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
             target_link_libraries(3dsmobiclip_test PRIVATE 3dsrom::mobiclip)
             add_test(NAME 3dsmobiclip_test COMMAND 3dsmobiclip_test)
             set_tests_properties(3dsmobiclip_test PROPERTIES SKIP_RETURN_CODE 77)
+            add_executable(video_export_test tests/video_export_test.c)
+            target_link_libraries(video_export_test PRIVATE 3dsrom::mobiclip PkgConfig::FFMPEG_MUX)
         endif()
         add_executable(3dsmsbt_test tests/3dsmsbt_test.c)
         target_link_libraries(3dsmsbt_test PRIVATE 3dsrom::3dsrom)
@@ -56,7 +58,17 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
             COMMAND ${CMAKE_COMMAND}
                 -DVIEWER=$<TARGET_FILE:3dsrom-viewer>
                 -DFIXTURE_GENERATOR=$<TARGET_FILE:3dsrom_test>
+                -DVIDEO_ENABLED=${ROM3DS_ENABLE_MOBICLIP}
                 -DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/viewer_cli_test.cmake)
+        if(ROM3DS_ENABLE_MOBICLIP)
+            add_test(NAME viewer_video_export_test
+                COMMAND ${CMAKE_COMMAND}
+                    -DVIEWER=$<TARGET_FILE:3dsrom-viewer>
+                    -DVERIFY=$<TARGET_FILE:video_export_test>
+                    -DFIXTURE_GENERATOR=$<TARGET_FILE:3dsrom_test>
+                    -DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/viewer_video_export_test.cmake)
+        endif()
     endif()
 endif()
