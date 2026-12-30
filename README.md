@@ -537,6 +537,10 @@ constant frame rate; presentation timestamps are not reconstructed. Audio is
 not exported. An existing output is overwritten (but never the input ROM or
 the error log); an error during writing can leave a partial output.
 
+Some desktop players need an extra package for FFV1. GStreamer-based players,
+such as COSMIC Media Player, report a missing decoder without the libav plugin
+(`sudo apt install gstreamer1.0-libav` on Ubuntu or Pop!_OS).
+
 To print every message, the viewer searches the archives for `MsgStdBn` files
 and prints `file-label message-label<TAB>text`, with newlines shown as `\n`:
 
