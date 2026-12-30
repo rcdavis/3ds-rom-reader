@@ -166,8 +166,8 @@ Keep the original buffer alive and unchanged while decoding. Frames are not
 looped automatically; `loop_start` and `sample_count` provide the loop range.
 IMA ADPCM returns `ROM3DS_UNSUPPORTED`. Inconsistent block sizes or sample
 counts return `ROM3DS_INVALID_FORMAT`; the metadata parser can still inspect
-such streams. CSAR archives can be listed as described below, but their
-embedded sound formats are not decoded.
+such streams. Sounds embedded in CSAR archives are decoded as described under
+CWAR and CWAV waves.
 
 ## MOFLEX video
 
@@ -318,6 +318,34 @@ either embedded (`data`/`size` point inside `buffer`; it is itself a sound
 format such as CWSD, CWAR, CSEQ or CBNK) or external (`path` names a file such
 as a streamed `.bcstm`). Sound names (the STRG block) are not read; none of the
 archives in the game carry one.
+
+## CWAR and CWAV waves
+
+The audio samples inside a CSAR are CWAV waves, grouped in embedded CWAR wave
+archives. `3dscwav.h` reads both. For a `csar_file` whose data starts with
+`CWAR`:
+
+```c
+cwar_info archive;
+if (cwar_parse(file->data, file->size, &archive) == ROM3DS_OK)
+    for (uint32_t i = 0; i < archive.wave_count; ++i) {
+        const unsigned char *data;
+        size_t size;
+        cwav_info info;
+        cwav_decoder decoder;
+        if (cwar_wave(&archive, i, &data, &size) == ROM3DS_OK &&
+            cwav_parse(data, size, &info) == ROM3DS_OK &&
+            cwav_decoder_init(&info, &decoder) == ROM3DS_OK)
+            read_wave(&decoder); /* calls cwav_decoder_read until 0 frames */
+    }
+```
+
+`cwav_decoder_read` works like the BCSTM decoder: PCM8, PCM16 and DSP-ADPCM
+become interleaved signed 16-bit samples, IMA ADPCM returns
+`ROM3DS_UNSUPPORTED`, and looping waves are not repeated. All buffers must stay
+alive while in use. Sequences (CSEQ), instrument banks (CBNK) and sound-effect
+definitions (CWSD) are not interpreted, so there is no music synthesis and waves
+are identified by file and wave number rather than by sound name.
 
 ## CFNT fonts
 
@@ -555,6 +583,20 @@ To summarize every `.snd` sound archive found inside the archives:
 ./build/viewer-cli/3dsrom-viewer --sound-archives "path/to/game.3ds"
 # /us/0.arc!resident/00.snd sounds=204 banks=0 ... files=204 embedded=0 external=204
 ```
+
+To list the waves embedded in every sound archive (`.snd` inside archives, or a
+loose `.bcsar`), and export one to a 16-bit PCM WAV file:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --waves "path/to/game.3ds"
+# /us/0.arc!resident/02.snd file=41 wave=1 DSP-ADPCM 24000Hz channels=1 frames=10322 loop=no
+./build/viewer-cli/3dsrom-viewer --export-wave "path/to/game.3ds" \
+    "/us/0.arc!resident/02.snd" 41 1 wave.wav
+```
+
+`--waves` accepts an optional path to limit the listing. WAV export needs no
+extra libraries. An existing output is overwritten (but never the input ROM or
+the error log).
 
 To describe each `CFNT` font found inside the archives:
 
