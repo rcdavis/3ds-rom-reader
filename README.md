@@ -316,8 +316,34 @@ if (csar_parse(buffer, size, &info) == ROM3DS_OK)
 players and files the archive declares. `csar_list_files` reports each file as
 either embedded (`data`/`size` point inside `buffer`; it is itself a sound
 format such as CWSD, CWAR, CSEQ or CBNK) or external (`path` names a file such
-as a streamed `.bcstm`). Sound names (the STRG block) are not read; none of the
-archives in the game carry one.
+as a streamed `.bcstm`).
+
+`csar_sound_at` describes each sound definition: its type (stream, wave or
+sequence), the file that plays it and, if the archive has a name table (the
+STRG block), its name. `name` points inside the buffer and is `NULL` when there
+is none. Name tables are optional: the *Fire Emblem Fates* archive names every
+sound, while the *Kid Icarus: Uprising* archives carry no names at all.
+
+For a wave sound (`CSAR_SOUND_WAVE`), `file_index` is a CWSD file. `3dscwsd.h`
+resolves each of its notes to the wave it plays:
+
+```c
+csar_sound sound;
+csar_file file;
+cwsd_info data;
+cwsd_wave_id wave;
+uint32_t archive_file;
+if (csar_sound_at(&info, i, &sound) == ROM3DS_OK &&
+    sound.type == CSAR_SOUND_WAVE &&
+    csar_file_at(&info, sound.file_index, &file) == ROM3DS_OK && file.data &&
+    cwsd_parse(file.data, file.size, &data) == ROM3DS_OK &&
+    cwsd_note_wave(&data, sound.wave_sound_index, 0, &wave) == ROM3DS_OK &&
+    csar_wave_archive_file(&info, wave.wave_archive_index,
+                           &archive_file) == ROM3DS_OK)
+    play(archive_file, wave.wave_index, sound.name); /* CWAR file and wave */
+```
+
+`cwsd_note_count` returns the number of notes in a wave sound.
 
 ## CWAR and CWAV waves
 
@@ -343,9 +369,9 @@ if (cwar_parse(file->data, file->size, &archive) == ROM3DS_OK)
 `cwav_decoder_read` works like the BCSTM decoder: PCM8, PCM16 and DSP-ADPCM
 become interleaved signed 16-bit samples, IMA ADPCM returns
 `ROM3DS_UNSUPPORTED`, and looping waves are not repeated. All buffers must stay
-alive while in use. Sequences (CSEQ), instrument banks (CBNK) and sound-effect
-definitions (CWSD) are not interpreted, so there is no music synthesis and waves
-are identified by file and wave number rather than by sound name.
+alive while in use. Sequences (CSEQ) and instrument banks (CBNK) are not
+interpreted, so there is no music synthesis. CWSD sound-effect definitions are
+only used to find the wave each note plays, not their volume, pitch or envelope.
 
 ## CFNT fonts
 
@@ -594,6 +620,9 @@ loose `.bcsar`), and export one to a 16-bit PCM WAV file:
     "/us/0.arc!resident/02.snd" 41 1 wave.wav
 ```
 
+Waves played by named sound effects end with `name=` and a comma-separated list
+of those sounds, for example `name=VOICE_AQUA_ATTACK_H_00`. Archives without a
+name table, including all of those in *Kid Icarus: Uprising*, show no names.
 `--waves` accepts an optional path to limit the listing. WAV export needs no
 extra libraries. An existing output is overwritten (but never the input ROM or
 the error log).

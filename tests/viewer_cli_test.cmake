@@ -71,9 +71,9 @@ endif()
 execute_process(COMMAND "${VIEWER}" --waves "${work_dir}/cli-waves.3ds"
     WORKING_DIRECTORY "${work_dir}"
     RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
-set(wave "file=0 wave=0 PCM16 22050Hz channels=1 frames=3 loop=no\n")
+set(wave "file=0 wave=0 PCM16 22050Hz channels=1 frames=3 loop=no")
 if(NOT status STREQUAL "0" OR NOT error STREQUAL ""
-   OR NOT output STREQUAL "/game.bcsar ${wave}/pack.arc!s/a.snd ${wave}")
+   OR NOT output STREQUAL "/game.bcsar ${wave} name=SE_A,SE_B\n/pack.arc!s/a.snd ${wave}\n")
     message(FATAL_ERROR "Unexpected wave listing: status=${status}, output=${output}, error=${error}")
 endif()
 file(REMOVE "${work_dir}/wave.wav")

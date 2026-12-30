@@ -319,7 +319,7 @@ static void models_fixture(const char *path)
     CHECK(fclose(f) == 0);
 }
 
-/* Root files: a sound archive loose and the same one inside a DARC. */
+/* Root files: a named sound archive loose and an unnamed one inside a DARC. */
 static void waves_fixture(const char *path)
 {
     static const char *const names[] = {"game.bcsar", "pack.arc"};
@@ -330,9 +330,9 @@ static void waves_fixture(const char *path)
     FILE *f;
 
     fixture(path, 0, 0, 0);
+    csar_named_fixture(data);
+    sizes[0] = NAMED_CSAR_FIXTURE_SIZE;
     csar_wave_fixture(csar);
-    memcpy(data, csar, sizeof csar);
-    sizes[0] = sizeof csar;
     sizes[1] = darc_wrap(data + 0x400, "s", "a.snd", csar, sizeof csar);
     for (i = 0; i < 2; ++i) {
         size_t next = entry + 32 + ((strlen(names[i]) * 2 + 3) & ~(size_t)3);

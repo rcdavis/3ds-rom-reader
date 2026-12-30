@@ -1,9 +1,11 @@
 #include "3dscsar.h"
 #include "3dscwav.h"
+#include "3dscwsd.h"
 #include "cwav_fixture.h"
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define CHECK(x) do { if (!(x)) { \
     fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); exit(1); \
@@ -48,6 +50,45 @@ static void test_archive(void)
     /* A count larger than the INFO block. */
     wav_put32(b + 0xc8 + 0x48, 0x20000000);
     CHECK(cwar_parse(file.data, (size_t)file.size, &waves) == ROM3DS_INVALID_FORMAT);
+}
+
+static void test_names(void)
+{
+    unsigned char b[NAMED_CSAR_FIXTURE_SIZE];
+    csar_info sounds;
+    csar_sound sound;
+    csar_file file;
+    cwsd_info data;
+    cwsd_wave_id wave;
+    uint32_t notes, archive;
+
+    csar_named_fixture(b);
+    CHECK(csar_parse(b, sizeof b, &sounds) == ROM3DS_OK);
+    CHECK(csar_sound_at(&sounds, 1, &sound) == ROM3DS_OK);
+    CHECK(sound.type == CSAR_SOUND_WAVE && strcmp(sound.name, "SE_A") == 0);
+    CHECK(sound.file_index == 1 && sound.wave_sound_index == 0);
+    CHECK(csar_sound_at(&sounds, 2, &sound) == ROM3DS_INVALID_ARGUMENT);
+    CHECK(csar_file_at(&sounds, 1, &file) == ROM3DS_OK);
+    CHECK(cwsd_parse(file.data, (size_t)file.size, &data) == ROM3DS_OK);
+    CHECK(data.sound_count == 1);
+    CHECK(cwsd_note_count(&data, 0, &notes) == ROM3DS_OK && notes == 1);
+    CHECK(cwsd_note_count(&data, 1, &notes) == ROM3DS_INVALID_ARGUMENT);
+    CHECK(cwsd_note_wave(&data, 0, 1, &wave) == ROM3DS_INVALID_ARGUMENT);
+    CHECK(cwsd_note_wave(&data, 0, 0, &wave) == ROM3DS_OK);
+    CHECK(wave.wave_archive_index == 0 && wave.wave_index == 0);
+    CHECK(csar_wave_archive_file(&sounds, 0, &archive) == ROM3DS_OK && archive == 0);
+
+    /* A note naming a wave ID that does not exist. */
+    wav_put32(b + 0x188 + CWAR_FIXTURE_SIZE + 0x20 + 0x54, 1);
+    CHECK(cwsd_note_wave(&data, 0, 0, &wave) == ROM3DS_INVALID_FORMAT);
+    /* A name index past the table, then a string without its terminator. */
+    wav_put32(b + 0x80 + 0x48 + 0x14 + 0x18, 2);
+    CHECK(csar_sound_at(&sounds, 0, &sound) == ROM3DS_INVALID_FORMAT);
+    wav_put32(b + 0x40 + 0x30, 4);
+    CHECK(csar_sound_at(&sounds, 1, &sound) == ROM3DS_INVALID_FORMAT);
+    /* A string count larger than the block. */
+    wav_put32(b + 0x40 + 0x18, 0x20000000);
+    CHECK(csar_parse(b, sizeof b, &sounds) == ROM3DS_INVALID_FORMAT);
 }
 
 static void test_dsp(void)
@@ -101,6 +142,7 @@ static void test_invalid(void)
 int main(void)
 {
     test_archive();
+    test_names();
     test_dsp();
     test_invalid();
     return 0;
