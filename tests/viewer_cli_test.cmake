@@ -57,6 +57,17 @@ foreach(option IN ITEMS --videos --video-info)
     check_log("${error}")
 endforeach()
 
+if(NOT VIDEO_ENABLED)
+    execute_process(COMMAND "${VIEWER}" --export-video "${work_dir}/cli-export-video.3ds"
+        /stereo.moflex "${work_dir}/video.mkv"
+        WORKING_DIRECTORY "${work_dir}"
+        RESULT_VARIABLE status ERROR_VARIABLE error OUTPUT_QUIET)
+    if(status STREQUAL "0" OR NOT error MATCHES "ROM3DS_ENABLE_MOBICLIP=ON")
+        message(FATAL_ERROR "Disabled video export was not reported: ${error}")
+    endif()
+    check_log("${error}")
+endif()
+
 execute_process(COMMAND "${VIEWER}" --textures "${work_dir}/cli-textures.3ds"
     WORKING_DIRECTORY "${work_dir}"
     RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
@@ -271,5 +282,5 @@ endif()
 file(REMOVE "${work_dir}/cli-valid.3ds" "${work_dir}/cli-encrypted.3ds"
     "${work_dir}/cli-corrupt.3ds" "${work_dir}/cli-cycle.3ds"
     "${work_dir}/cli-textures.3ds" "${work_dir}/cli-texture-info.3ds"
-    "${work_dir}/cli-models.3ds" "${work_dir}/cli-videos.3ds"
+    "${work_dir}/cli-models.3ds" "${work_dir}/cli-videos.3ds" "${work_dir}/cli-export-video.3ds"
     "${work_dir}/3dsrom-viewer-error.log")

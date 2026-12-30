@@ -11,6 +11,7 @@
 #include "3dsmoflex.h"
 #include "3dsbctex.h"
 #include "3dsrom.h"
+#include "video_export.h"
 
 #include <errno.h>
 #include <math.h>
@@ -27,7 +28,7 @@
 #endif
 
 #define ERROR_LOG "3dsrom-viewer-error.log"
-#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --videos | --video-info | --messages | --sound-archives | --fonts | --icons | --cgfx-textures | --mesh-info | --anim-info | --pose-info | --bcres-info [archive-path]] <unencrypted.3ds>\n       %s --export-gltf <unencrypted.3ds> <bcres-path> <output.glb> [animation]\n       %s --export-texture <unencrypted.3ds> <bcres-path> <output.png> [index [level]]\n"
+#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --videos | --video-info | --messages | --sound-archives | --fonts | --icons | --cgfx-textures | --mesh-info | --anim-info | --pose-info | --bcres-info [archive-path]] <unencrypted.3ds>\n       %s --export-gltf <unencrypted.3ds> <bcres-path> <output.glb> [animation]\n       %s --export-texture <unencrypted.3ds> <bcres-path> <output.png> [index [level]]\n       %s --export-video <unencrypted.3ds> <moflex-path> <output.mkv> [stream-id]\n"
 #define MAX_TEXTURE_SIZE (UINT64_C(256) << 20)
 #define MAX_CONTAINER_SIZE (UINT64_C(256) << 20)
 #define MAX_ARCHIVE_DEPTH 8
@@ -120,6 +121,9 @@ struct listing {
     int pose_info;
     int export_gltf;
     int export_texture;
+    int export_video;
+    int video_done;
+    int video_stream;
     uint32_t texture_index;
     uint32_t texture_level;
     const char *export_path;
@@ -1976,7 +1980,27 @@ static int list_entry(const rom3ds_entry *entry, void *user)
             return 1;
         }
     } else {
-        if (listing->models) {
+        if (listing->export_video) {
+            if (strcmp(path, listing->filter) == 0) {
+                listing->matched = 1;
+                listing->video_done = 1;
+#ifdef ROM3DS_ENABLE_MOBICLIP
+                {
+                    char error[256];
+                    rom3ds_result result = export_video(listing->rom, entry, listing->export_path,
+                                                        listing->video_stream, error, sizeof error);
+                    if (result != ROM3DS_OK) {
+                        report_error(listing->log, "%s: %s\n", path, error);
+                        ++listing->failures;
+                    } else if (printf("%s -> %s\n", path, listing->export_path) < 0) {
+                        listing->error = ROM3DS_IO_ERROR;
+                    }
+                }
+#endif
+                free(path);
+                return 1;
+            }
+        } else if (listing->models) {
             if ((has_extension(entry->name, ".bcres") ||
                  has_extension(entry->name, ".arc") ||
                  has_extension(entry->name, ".zrc")) &&
@@ -2019,6 +2043,7 @@ int main(int argc, char **argv)
     size_t i;
     int status = 0;
 
+    listing.video_stream = -1;
     if (argc == 2 && strcmp(argv[1], "--help") != 0 &&
         strcmp(argv[1], "--textures") != 0 &&
         strcmp(argv[1], "--texture-info") != 0 &&
@@ -2037,6 +2062,7 @@ int main(int argc, char **argv)
         strcmp(argv[1], "--pose-info") != 0 &&
         strcmp(argv[1], "--export-gltf") != 0 &&
         strcmp(argv[1], "--export-texture") != 0 &&
+        strcmp(argv[1], "--export-video") != 0 &&
         strcmp(argv[1], "--bcres-info") != 0) {
         rom_path = argv[1];
     } else if (argc == 3 && strcmp(argv[1], "--textures") == 0) {
@@ -2120,6 +2146,19 @@ int main(int argc, char **argv)
             if (!*argv[6] || *end || value > UINT32_MAX) rom_path = NULL;
             listing.texture_level = (uint32_t)value;
         }
+    } else if (argc >= 5 && argc <= 6 && strcmp(argv[1], "--export-video") == 0) {
+        listing.export_video = 1;
+        rom_path = argv[2];
+        listing.filter = argv[3];
+        listing.export_path = argv[4];
+        if (argc == 6) {
+            char *end;
+            unsigned long value;
+            errno = 0;
+            value = strtoul(argv[5], &end, 10);
+            if (!*argv[5] || *end || errno == ERANGE || value > 255) rom_path = NULL;
+            else listing.video_stream = (int)value;
+        }
     } else if ((argc == 3 || argc == 4) && strcmp(argv[1], "--bcres-info") == 0) {
         listing.models = 1;
         listing.bcres_info = 1;
@@ -2141,15 +2180,15 @@ int main(int argc, char **argv)
         return 1;
     }
     if (argc == 2 && strcmp(argv[1], "--help") == 0) {
-        printf(USAGE, argv[0], argv[0], argv[0]);
+        printf(USAGE, argv[0], argv[0], argv[0], argv[0]);
         goto done;
     }
     if (!rom_path) {
-        report_error(log, USAGE, argv[0], argv[0], argv[0]);
+        report_error(log, USAGE, argv[0], argv[0], argv[0], argv[0]);
         status = 1;
         goto done;
     }
-    if ((listing.export_gltf || listing.export_texture) && (same_file(listing.export_path, rom_path) != 0 ||
+    if ((listing.export_gltf || listing.export_texture || listing.export_video) && (same_file(listing.export_path, rom_path) != 0 ||
                                same_file(listing.export_path, ERROR_LOG) != 0 ||
                                strcmp(listing.export_path, ERROR_LOG) == 0)) {
         report_error(log, "Cannot overwrite %s: it is the input image or the error log\n",
@@ -2157,6 +2196,13 @@ int main(int argc, char **argv)
         status = 1;
         goto done;
     }
+#ifndef ROM3DS_ENABLE_MOBICLIP
+    if (listing.export_video) {
+        report_error(log, "--export-video requires a build with ROM3DS_ENABLE_MOBICLIP=ON\n");
+        status = 1;
+        goto done;
+    }
+#endif
     result = rom3ds_open(rom_path, &rom);
     if (result != ROM3DS_OK) {
         report_error(log, "%s: %s\n", rom_path, rom3ds_error_string(result));
@@ -2173,7 +2219,7 @@ int main(int argc, char **argv)
             listing.path = listing.directories[i].path ? listing.directories[i].path : "";
             result = rom3ds_list(rom, listing.directories[i].id, list_entry, &listing);
             if (listing.error != ROM3DS_OK) result = listing.error;
-            if (result != ROM3DS_OK) break;
+            if (result != ROM3DS_OK || listing.video_done) break;
         }
     }
     if (result == ROM3DS_OK && fflush(stdout) == EOF) result = ROM3DS_IO_ERROR;
@@ -2182,7 +2228,8 @@ int main(int argc, char **argv)
         status = 1;
     }
     if (listing.filter && result == ROM3DS_OK && !listing.matched) {
-        report_error(log, "%s: no bcres found at %s\n", rom_path, listing.filter);
+        report_error(log, listing.export_video ? "%s: no video found at %s\n" :
+                     "%s: no bcres found at %s\n", rom_path, listing.filter);
         status = 1;
     }
     if (listing.failures) status = 1;
