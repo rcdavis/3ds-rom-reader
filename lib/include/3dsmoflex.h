@@ -73,6 +73,39 @@ rom3ds_result moflex_open(moflex_reader *reader, uint64_t size,
 rom3ds_result moflex_next(moflex_reader *reader, moflex_fragment *fragment,
                           int *available);
 
+typedef struct moflex_video_assembler moflex_video_assembler;
+
+typedef struct {
+    /* Descriptor as it was when the first fragment was read. */
+    moflex_stream stream;
+    const unsigned char *data;
+    size_t size;
+    uint64_t first_block_timestamp, last_block_timestamp;
+} moflex_video_frame;
+
+/*
+ * Start at a video-frame boundary, normally immediately after moflex_open.
+ * The reader and its callback must remain alive and must not be used directly
+ * until the assembler is closed. max_buffered_bytes limits the total retained
+ * payload allocation across all video streams; it must be nonzero.
+ */
+rom3ds_result moflex_video_assembler_open(moflex_reader *reader,
+                                          size_t max_buffered_bytes,
+                                          moflex_video_assembler **out);
+
+/*
+ * Return the next complete encoded video frame, in completion order; skip
+ * non-video streams. The frame data is valid until the next call or close.
+ * Timestamps are sync-block timestamps, not presentation timestamps.
+ * A clean EOF sets *available to 0; an unfinished video frame is invalid.
+ * If the limit is exceeded, returns ROM3DS_LIMIT_EXCEEDED. After an iteration
+ * error, close the assembler and reopen the reader.
+ */
+rom3ds_result moflex_video_assembler_next(moflex_video_assembler *assembler,
+                                          moflex_video_frame *frame,
+                                          int *available);
+void moflex_video_assembler_close(moflex_video_assembler *assembler);
+
 #ifdef __cplusplus
 }
 #endif

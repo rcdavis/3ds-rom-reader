@@ -142,11 +142,109 @@ static void test_fixture(void)
     CHECK(moflex_next(&r, &f, &available) == ROM3DS_INVALID_FORMAT);
 }
 
+struct failing_memory {
+    struct memory memory;
+    uint64_t fail_offset;
+};
+
+static rom3ds_result read_failing_memory(void *user, uint64_t offset, void *buffer, size_t size)
+{
+    struct failing_memory *m = user;
+    if (offset == m->fail_offset) return ROM3DS_IO_ERROR;
+    return read_memory(&m->memory, offset, buffer, size);
+}
+
+static void test_video_assembly(void)
+{
+    unsigned char b[128];
+    struct memory memory = {b, sizeof b, 0};
+    struct failing_memory failing = {{b, sizeof b, 0}, 41};
+    moflex_reader r;
+    moflex_video_assembler *a;
+    moflex_video_frame frame;
+    int available;
+    size_t at;
+
+    fixture(b);
+    CHECK(moflex_open(&r, sizeof b, read_memory, &memory) == ROM3DS_OK);
+    CHECK(moflex_video_assembler_open(&r, 0, &a) == ROM3DS_INVALID_ARGUMENT && !a);
+    CHECK(moflex_video_assembler_open(&r, 6, &a) == ROM3DS_OK);
+    CHECK(moflex_video_assembler_next(a, &frame, &available) == ROM3DS_OK && available);
+    CHECK(frame.stream.id == 0 && frame.stream.type == MOFLEX_VIDEO &&
+          frame.size == 6 && memcmp(frame.data, "abcdef", 6) == 0 &&
+          frame.first_block_timestamp == 0 && frame.last_block_timestamp == 123);
+    CHECK(moflex_video_assembler_next(a, &frame, &available) == ROM3DS_OK && !available);
+    moflex_video_assembler_close(a);
+
+    CHECK(moflex_open(&r, sizeof b, read_memory, &memory) == ROM3DS_OK);
+    CHECK(moflex_video_assembler_open(&r, 5, &a) == ROM3DS_OK);
+    CHECK(moflex_video_assembler_next(a, &frame, &available) == ROM3DS_LIMIT_EXCEEDED &&
+          !available);
+    CHECK(moflex_video_assembler_next(a, &frame, &available) == ROM3DS_LIMIT_EXCEEDED);
+    moflex_video_assembler_close(a);
+
+    memory.size = 64;
+    CHECK(moflex_open(&r, memory.size, read_memory, &memory) == ROM3DS_OK);
+    CHECK(moflex_video_assembler_open(&r, 6, &a) == ROM3DS_OK);
+    CHECK(moflex_video_assembler_next(a, &frame, &available) == ROM3DS_INVALID_FORMAT &&
+          !available);
+    moflex_video_assembler_close(a);
+    memory.size = sizeof b;
+
+    CHECK(moflex_open(&r, sizeof b, read_failing_memory, &failing) == ROM3DS_OK);
+    CHECK(moflex_video_assembler_open(&r, 6, &a) == ROM3DS_OK);
+    CHECK(moflex_video_assembler_next(a, &frame, &available) == ROM3DS_IO_ERROR && !available);
+    CHECK(moflex_video_assembler_next(a, &frame, &available) == ROM3DS_IO_ERROR);
+    moflex_video_assembler_close(a);
+
+    fixture(b);
+    memcpy(b + 28, b + 14, 14);
+    b[28] = 3; b[29] = 13; b[30] = 1; b[42] = 5;
+    b[43] = 0; b[44] = 0; b[45] = 0;
+    memset(b + 46, 0, 18);
+    at = 46;
+    at += packet(b + at, 0, 0, "abc", 3);
+    at += packet(b + at, 1, 0, "123", 3);
+    CHECK(at < 64);
+    memset(b + 81, 0, 47);
+    at = 81;
+    at += packet(b + at, 1, 1, "456", 3);
+    at += packet(b + at, 0, 1, "def", 3);
+    CHECK(at < 128);
+    CHECK(moflex_open(&r, sizeof b, read_memory, &memory) == ROM3DS_OK);
+    CHECK(moflex_video_assembler_open(&r, 9, &a) == ROM3DS_OK);
+    CHECK(moflex_video_assembler_next(a, &frame, &available) == ROM3DS_OK && available);
+    CHECK(frame.stream.id == 1 && frame.stream.type == MOFLEX_VIDEO_STEREO &&
+          frame.stream.stereo_layout == 5 && frame.size == 6 &&
+          memcmp(frame.data, "123456", 6) == 0);
+    CHECK(moflex_video_assembler_next(a, &frame, &available) == ROM3DS_OK && available);
+    CHECK(frame.stream.id == 0 && frame.size == 6 && memcmp(frame.data, "abcdef", 6) == 0);
+    CHECK(moflex_video_assembler_next(a, &frame, &available) == ROM3DS_OK && !available);
+    moflex_video_assembler_close(a);
+
+    CHECK(moflex_open(&r, sizeof b, read_memory, &memory) == ROM3DS_OK);
+    CHECK(moflex_video_assembler_open(&r, 8, &a) == ROM3DS_OK);
+    CHECK(moflex_video_assembler_next(a, &frame, &available) == ROM3DS_LIMIT_EXCEEDED);
+    moflex_video_assembler_close(a);
+
+    fixture(b);
+    b[78] = 2; b[79] = 6; b[80] = 0; b[81] = 2;
+    b[82] = 0; b[83] = 0xbb; b[84] = 0x7f; b[85] = 1;
+    b[86] = 0; b[87] = 0; b[88] = 0;
+    memset(b + 89, 0, 39);
+    packet(b + 89, 0, 1, "def", 3);
+    CHECK(moflex_open(&r, sizeof b, read_memory, &memory) == ROM3DS_OK);
+    CHECK(moflex_video_assembler_open(&r, 16, &a) == ROM3DS_OK);
+    CHECK(moflex_video_assembler_next(a, &frame, &available) == ROM3DS_INVALID_FORMAT);
+    moflex_video_assembler_close(a);
+}
+
 struct walk {
     rom3ds *rom;
     rom3ds_entry file;
     unsigned files;
     uint64_t fragments;
+    uint64_t video_frames;
 };
 
 static rom3ds_result read_rom(void *user, uint64_t offset, void *buffer, size_t size)
@@ -164,6 +262,8 @@ static int visit(const rom3ds_entry *entry, void *user)
     int available;
     uint8_t pending[256] = {0};
     uint64_t frames = 0, video_frames = 0;
+    uint64_t fragment_hash[256] = {0}, frame_hash[256] = {0};
+    uint64_t fragment_bytes = 0, frame_bytes = 0;
     unsigned s;
     rom3ds_result result;
     if (entry->type == ROM3DS_DIRECTORY)
@@ -181,6 +281,17 @@ static int visit(const rom3ds_entry *entry, void *user)
                 reader.streams[fragment.stream_id].type == MOFLEX_VIDEO_STEREO)
                 ++video_frames;
         }
+        if (reader.streams[fragment.stream_id].type == MOFLEX_VIDEO ||
+            reader.streams[fragment.stream_id].type == MOFLEX_VIDEO_STEREO) {
+            unsigned char payload[8192];
+            size_t i;
+            CHECK(fragment.size <= sizeof payload);
+            CHECK(read_rom(w, fragment.offset, payload, fragment.size) == ROM3DS_OK);
+            for (i = 0; i < fragment.size; ++i)
+                fragment_hash[fragment.stream_id] =
+                    fragment_hash[fragment.stream_id] * UINT64_C(1099511628211) + payload[i] + 1;
+            fragment_bytes += fragment.size;
+        }
         ++w->fragments;
     }
     for (s = 0; s < 256; ++s) CHECK(!pending[s]);
@@ -192,6 +303,29 @@ static int visit(const rom3ds_entry *entry, void *user)
                 rom3ds_error_string(result));
         exit(1);
     }
+    {
+        moflex_video_assembler *assembler;
+        moflex_video_frame frame;
+        uint64_t assembled = 0;
+        CHECK(moflex_open(&reader, entry->size, read_rom, w) == ROM3DS_OK);
+        CHECK(moflex_video_assembler_open(&reader, 16 * 1024 * 1024, &assembler) == ROM3DS_OK);
+        while ((result = moflex_video_assembler_next(assembler, &frame, &available)) == ROM3DS_OK &&
+               available) {
+            size_t i;
+            CHECK(frame.data && frame.size);
+            for (i = 0; i < frame.size; ++i)
+                frame_hash[frame.stream.id] =
+                    frame_hash[frame.stream.id] * UINT64_C(1099511628211) + frame.data[i] + 1;
+            frame_bytes += frame.size;
+            ++assembled;
+        }
+        if (result != ROM3DS_OK)
+            fprintf(stderr, "%s: assembling: %s\n", entry->name, rom3ds_error_string(result));
+        CHECK(result == ROM3DS_OK && assembled == video_frames && frame_bytes == fragment_bytes);
+        for (s = 0; s < 256; ++s) CHECK(frame_hash[s] == fragment_hash[s]);
+        moflex_video_assembler_close(assembler);
+        w->video_frames += assembled;
+    }
     ++w->files;
     return 0;
 }
@@ -202,11 +336,13 @@ int main(int argc, char **argv)
         struct walk w = {0};
         CHECK(rom3ds_open(argv[1], &w.rom) == ROM3DS_OK);
         CHECK(rom3ds_list(w.rom, ROM3DS_ROOT, visit, &w) == ROM3DS_OK);
-        printf("Parsed %u videos, %llu fragments\n", w.files, (unsigned long long)w.fragments);
+        printf("Parsed %u videos, %llu fragments, assembled %llu video frames\n",
+               w.files, (unsigned long long)w.fragments, (unsigned long long)w.video_frames);
         CHECK(w.files && w.fragments);
         rom3ds_close(w.rom);
     } else {
         test_fixture();
+        test_video_assembly();
     }
     return 0;
 }

@@ -203,8 +203,35 @@ Stream descriptors are indexed by stream ID in `movie.streams` and present
 when `movie.present[id]` is nonzero. Fragments for each stream must be joined
 in order until `end_frame`; they can span blocks and be interleaved with other
 streams. `block_timestamp` is the latest sync-block timestamp, not necessarily
-the fragment's presentation time. The parser locates encoded data only:
-Mobiclip video and MOFLEX audio are not decoded. Reopen after an error.
+the fragment's presentation time.
+
+To assemble encoded video frames across fragments and interleaved streams:
+
+```c
+moflex_video_assembler *assembler = NULL;
+moflex_video_frame frame;
+int available;
+rom3ds_result result = moflex_video_assembler_open(&movie, 16 * 1024 * 1024,
+                                                    &assembler);
+while (result == ROM3DS_OK) {
+    result = moflex_video_assembler_next(assembler, &frame, &available);
+    if (result != ROM3DS_OK || !available) break;
+    /* Process frame.data and frame.size before calling next again. */
+}
+moflex_video_assembler_close(assembler);
+```
+
+Open the assembler at a frame boundary, normally immediately after
+`moflex_open`. It consumes the reader exclusively and skips audio and data
+streams. Frames are returned in completion order; `frame.stream` is the
+descriptor at the first fragment, and the two block timestamps mark the first
+and last fragments, not presentation times. Data remains valid until the
+next call or close. The limit covers retained payload allocations across all
+video streams, including the returned frame; exceeding it returns
+`ROM3DS_LIMIT_EXCEEDED`. An unfinished video frame at EOF is invalid.
+Close the assembler and reopen the reader after an iteration error.
+The assembled data remains encoded: Mobiclip video and MOFLEX audio are not
+decoded.
 
 ## MSBT messages
 

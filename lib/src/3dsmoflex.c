@@ -1,5 +1,6 @@
 #include "3dsmoflex.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 static int fits(uint64_t at, uint64_t length, uint64_t end)
@@ -184,6 +185,7 @@ rom3ds_result moflex_next(moflex_reader *r, moflex_fragment *fragment, int *avai
             } else if (!r->block_size) {
                 return ROM3DS_INVALID_FORMAT;
             }
+
             r->block_end = r->block_size > r->size - start ? r->size : start + r->block_size;
             result = take(r, r->block_end, &flag, 1);
             if (result != ROM3DS_OK) return result;
@@ -237,4 +239,135 @@ rom3ds_result moflex_next(moflex_reader *r, moflex_fragment *fragment, int *avai
         if (!(r->flags & 1)) r->cursor = r->block_end;
         r->in_block = 0;
     }
+}
+
+typedef struct {
+    unsigned char *data;
+    size_t size, capacity;
+    moflex_stream stream;
+    uint64_t first_timestamp;
+} video_pending;
+
+struct moflex_video_assembler {
+    moflex_reader *reader;
+    size_t limit, allocated;
+    video_pending pending[256];
+    unsigned char *returned;
+    size_t returned_capacity;
+    rom3ds_result error;
+};
+
+rom3ds_result moflex_video_assembler_open(moflex_reader *reader, size_t max_buffered_bytes,
+                                          moflex_video_assembler **out)
+{
+    moflex_video_assembler *assembler;
+    if (!out) return ROM3DS_INVALID_ARGUMENT;
+    *out = NULL;
+    if (!reader || !reader->read || !max_buffered_bytes) return ROM3DS_INVALID_ARGUMENT;
+    assembler = calloc(1, sizeof *assembler);
+    if (!assembler) return ROM3DS_OUT_OF_MEMORY;
+    assembler->reader = reader;
+    assembler->limit = max_buffered_bytes;
+    *out = assembler;
+    return ROM3DS_OK;
+}
+
+rom3ds_result moflex_video_assembler_next(moflex_video_assembler *a,
+                                          moflex_video_frame *frame, int *available)
+{
+    moflex_fragment fragment;
+    rom3ds_result result;
+    int found;
+
+    if (!a || !frame || !available) return ROM3DS_INVALID_ARGUMENT;
+    *available = 0;
+    memset(frame, 0, sizeof *frame);
+    if (a->error != ROM3DS_OK) return a->error;
+    free(a->returned);
+    a->returned = NULL;
+    a->allocated -= a->returned_capacity;
+    a->returned_capacity = 0;
+    for (;;) {
+        video_pending *p;
+        const moflex_stream *stream;
+        size_t required, capacity, maximum;
+        unsigned char *data;
+
+        result = moflex_next(a->reader, &fragment, &found);
+        if (result != ROM3DS_OK) break;
+        if (!found) {
+            unsigned i;
+            for (i = 0; i < 256; ++i) {
+                if (a->pending[i].size) {
+                    result = ROM3DS_INVALID_FORMAT;
+                    break;
+                }
+            }
+            break;
+        }
+        p = &a->pending[fragment.stream_id];
+        stream = &a->reader->streams[fragment.stream_id];
+        if (stream->type != MOFLEX_VIDEO && stream->type != MOFLEX_VIDEO_STEREO) {
+            if (p->size) {
+                result = ROM3DS_INVALID_FORMAT;
+                break;
+            }
+            continue;
+        }
+        if (!p->size) {
+            p->stream = *stream;
+            p->first_timestamp = fragment.block_timestamp;
+        }
+        maximum = a->limit - (a->allocated - p->capacity);
+        if (fragment.size > maximum - p->size) {
+            result = ROM3DS_LIMIT_EXCEEDED;
+            break;
+        }
+        required = p->size + fragment.size;
+        if (required > p->capacity) {
+            capacity = p->capacity ? p->capacity : required;
+            while (capacity < required) {
+                if (capacity > maximum / 2) {
+                    capacity = maximum;
+                    break;
+                }
+                capacity *= 2;
+            }
+            data = realloc(p->data, capacity);
+            if (!data) {
+                result = ROM3DS_OUT_OF_MEMORY;
+                break;
+            }
+            a->allocated += capacity - p->capacity;
+            p->data = data;
+            p->capacity = capacity;
+        }
+        result = a->reader->read(a->reader->user, fragment.offset,
+                                 p->data + p->size, fragment.size);
+        if (result != ROM3DS_OK) break;
+        p->size = required;
+        if (fragment.end_frame) {
+            frame->stream = p->stream;
+            frame->data = p->data;
+            frame->size = p->size;
+            frame->first_block_timestamp = p->first_timestamp;
+            frame->last_block_timestamp = fragment.block_timestamp;
+            a->returned = p->data;
+            a->returned_capacity = p->capacity;
+            memset(p, 0, sizeof *p);
+            *available = 1;
+            return ROM3DS_OK;
+        }
+    }
+    a->error = result;
+    return result;
+}
+
+void moflex_video_assembler_close(moflex_video_assembler *assembler)
+{
+    unsigned i;
+    if (!assembler) return;
+    for (i = 0; i < 256; ++i) free(assembler->pending[i].data);
+    free(assembler->returned);
+    free(assembler);
 }

@@ -21,7 +21,8 @@ typedef enum {
     ROM3DS_NO_ROMFS,
     ROM3DS_OUT_OF_MEMORY,
     ROM3DS_INVALID_ARGUMENT,
-    ROM3DS_UNSUPPORTED
+    ROM3DS_UNSUPPORTED,
+    ROM3DS_LIMIT_EXCEEDED
 } rom3ds_result;
 
 typedef enum {
