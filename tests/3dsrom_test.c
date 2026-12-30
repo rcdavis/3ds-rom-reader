@@ -1,6 +1,7 @@
 #include "3dsrom.h"
 #include "archive_fixture.h"
 #include "bctex_fixture.h"
+#include "cwav_fixture.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -318,6 +319,45 @@ static void models_fixture(const char *path)
     CHECK(fclose(f) == 0);
 }
 
+/* Root files: a sound archive loose and the same one inside a DARC. */
+static void waves_fixture(const char *path)
+{
+    static const char *const names[] = {"game.bcsar", "pack.arc"};
+    unsigned char table[0x100] = {0}, data[0x800] = {0}, value[4];
+    unsigned char csar[CSAR_FIXTURE_SIZE];
+    size_t sizes[2], entry = 0, i;
+    long level3 = 0x1400;
+    FILE *f;
+
+    fixture(path, 0, 0, 0);
+    csar_wave_fixture(csar);
+    memcpy(data, csar, sizeof csar);
+    sizes[0] = sizeof csar;
+    sizes[1] = darc_wrap(data + 0x400, "s", "a.snd", csar, sizeof csar);
+    for (i = 0; i < 2; ++i) {
+        size_t next = entry + 32 + ((strlen(names[i]) * 2 + 3) & ~(size_t)3);
+        texture_entry(table + entry, 0, i == 1 ? UINT32_MAX : (uint32_t)next, names[i]);
+        put32(table + entry + 8, (uint32_t)(i * 0x400));
+        put32(table + entry + 16, (uint32_t)sizes[i]);
+        entry = next;
+    }
+    f = fopen(path, "r+b");
+    CHECK(f != NULL);
+    put32(value, sizeof(table));
+    write_at(f, level3 + 0x20, value, 4);
+    put32(value, 0x180);
+    write_at(f, level3 + 0x24, value, 4);
+    put32(value, 0);
+    write_at(f, level3 + 0x40 + 12, value, 4);
+    put32(value, UINT32_MAX);
+    write_at(f, level3 + 0x40 + 36, value, 4);
+    write_at(f, level3 + 0x80, table, sizeof(table));
+    write_at(f, level3 + 0x180, data, sizeof(data));
+    put32(value, 0x1000);
+    write_at(f, 0x400 + 0x44, value, 4);
+    CHECK(fclose(f) == 0);
+}
+
 struct state { rom3ds_entry file; rom3ds_directory dir; int count; };
 static int collect(const rom3ds_entry *entry, void *user)
 {
@@ -387,6 +427,9 @@ int main(int argc, char **argv)
         n = snprintf(path_buffer, sizeof(path_buffer), "%s/cli-models.3ds", argv[2]);
         CHECK(n > 0 && (size_t)n < sizeof(path_buffer));
         models_fixture(path_buffer);
+        n = snprintf(path_buffer, sizeof(path_buffer), "%s/cli-waves.3ds", argv[2]);
+        CHECK(n > 0 && (size_t)n < sizeof(path_buffer));
+        waves_fixture(path_buffer);
         return 0;
     }
     if (argc == 2) {

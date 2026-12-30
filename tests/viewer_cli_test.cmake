@@ -68,6 +68,48 @@ if(NOT VIDEO_ENABLED)
     check_log("${error}")
 endif()
 
+execute_process(COMMAND "${VIEWER}" --waves "${work_dir}/cli-waves.3ds"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+set(wave "file=0 wave=0 PCM16 22050Hz channels=1 frames=3 loop=no\n")
+if(NOT status STREQUAL "0" OR NOT error STREQUAL ""
+   OR NOT output STREQUAL "/game.bcsar ${wave}/pack.arc!s/a.snd ${wave}")
+    message(FATAL_ERROR "Unexpected wave listing: status=${status}, output=${output}, error=${error}")
+endif()
+file(REMOVE "${work_dir}/wave.wav")
+execute_process(COMMAND "${VIEWER}" --export-wave "${work_dir}/cli-waves.3ds"
+    "/pack.arc!s/a.snd" 0 0 "${work_dir}/wave.wav"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status ERROR_VARIABLE error OUTPUT_QUIET)
+if(NOT status STREQUAL "0" OR NOT error STREQUAL "")
+    message(FATAL_ERROR "Wave export failed: ${status}, ${error}")
+endif()
+file(READ "${work_dir}/wave.wav" wav HEX)
+# RIFF header for mono 22050 Hz 16-bit PCM, followed by the three samples.
+string(CONCAT expected_wav
+    "524946462a00000057415645666d7420" "10000000010001002256000044ac0000"
+    "020010006461746106000000" "6400feffff7f")
+if(NOT wav STREQUAL expected_wav)
+    message(FATAL_ERROR "Unexpected WAV contents: ${wav}")
+endif()
+file(REMOVE "${work_dir}/wave.wav")
+execute_process(COMMAND "${VIEWER}" --export-wave "${work_dir}/cli-waves.3ds"
+    /game.bcsar 0 1 "${work_dir}/wave.wav"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status ERROR_VARIABLE error OUTPUT_QUIET)
+if(status STREQUAL "0" OR NOT error MATCHES "no wave 1 in file 0"
+   OR EXISTS "${work_dir}/wave.wav")
+    message(FATAL_ERROR "Missing wave was not reported: ${error}")
+endif()
+check_log("${error}")
+execute_process(COMMAND "${VIEWER}" --export-wave "${work_dir}/cli-waves.3ds"
+    /game.bcsar 0 -1 "${work_dir}/wave.wav"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status ERROR_VARIABLE error OUTPUT_QUIET)
+if(status STREQUAL "0" OR NOT error MATCHES "Usage:")
+    message(FATAL_ERROR "Negative wave index was accepted: ${error}")
+endif()
+
 execute_process(COMMAND "${VIEWER}" --textures "${work_dir}/cli-textures.3ds"
     WORKING_DIRECTORY "${work_dir}"
     RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
@@ -283,4 +325,5 @@ file(REMOVE "${work_dir}/cli-valid.3ds" "${work_dir}/cli-encrypted.3ds"
     "${work_dir}/cli-corrupt.3ds" "${work_dir}/cli-cycle.3ds"
     "${work_dir}/cli-textures.3ds" "${work_dir}/cli-texture-info.3ds"
     "${work_dir}/cli-models.3ds" "${work_dir}/cli-videos.3ds" "${work_dir}/cli-export-video.3ds"
+    "${work_dir}/cli-waves.3ds"
     "${work_dir}/3dsrom-viewer-error.log")

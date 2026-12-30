@@ -1,4 +1,5 @@
 #include "3dsbcstm.h"
+#include "dspadpcm.h"
 
 #include <string.h>
 
@@ -185,13 +186,6 @@ rom3ds_result bcstm_decoder_init(const bcstm_info *info, bcstm_decoder *decoder)
     return ROM3DS_OK;
 }
 
-static int16_t clamp_sample(int64_t v)
-{
-    if (v > 32767) return 32767;
-    if (v < -32768) return -32768;
-    return (int16_t)v;
-}
-
 rom3ds_result bcstm_decoder_read(bcstm_decoder *decoder, int16_t *output,
                                  size_t capacity_frames, size_t *frames_read)
 {
@@ -231,21 +225,9 @@ rom3ds_result bcstm_decoder_read(bcstm_decoder *decoder, int16_t *output,
             } else if (info->encoding == BCSTM_PCM16) {
                 value = (int16_t)signed16(p + (size_t)sample * 2);
             } else {
-                uint32_t index = sample % 14, offset = (sample / 14) * 8;
-                unsigned header = p[offset], byte = p[offset + 1 + index / 2];
-                int nibble = index % 2 ? byte & 15 : byte >> 4;
-                int64_t v;
-                int32_t rounded;
-                if (nibble >= 8) nibble -= 16;
-                v = (int64_t)nibble * (1 << (header & 15)) * 2048 + 1024 +
-                    (int64_t)decoder->coefficients[c][(header >> 4) * 2] *
-                    decoder->history1[c] +
-                    (int64_t)decoder->coefficients[c][(header >> 4) * 2 + 1] *
-                    decoder->history2[c];
-                rounded = (int32_t)(v >= 0 ? v / 2048 : -((-v + 2047) / 2048));
-                value = clamp_sample(rounded);
-                decoder->history2[c] = decoder->history1[c];
-                decoder->history1[c] = value;
+                value = dsp_adpcm_sample(p, sample, decoder->coefficients[c],
+                                         &decoder->history1[c],
+                                         &decoder->history2[c]);
             }
             output[n * info->channels + c] = value;
         }

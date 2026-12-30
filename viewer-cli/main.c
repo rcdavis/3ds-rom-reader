@@ -6,6 +6,8 @@
 #include "3dscmdl.h"
 #include "3dspose.h"
 #include "3dscsar.h"
+#include "3dscwav.h"
+#include "wave_export.h"
 #include "3dssmdh.h"
 #include "3dsmsbt.h"
 #include "3dsmoflex.h"
@@ -28,7 +30,7 @@
 #endif
 
 #define ERROR_LOG "3dsrom-viewer-error.log"
-#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --videos | --video-info | --messages | --sound-archives | --fonts | --icons | --cgfx-textures | --mesh-info | --anim-info | --pose-info | --bcres-info [archive-path]] <unencrypted.3ds>\n       %s --export-gltf <unencrypted.3ds> <bcres-path> <output.glb> [animation]\n       %s --export-texture <unencrypted.3ds> <bcres-path> <output.png> [index [level]]\n       %s --export-video <unencrypted.3ds> <moflex-path> <output.mkv> [stream-id]\n"
+#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --videos | --video-info | --messages | --sound-archives | --fonts | --icons | --cgfx-textures | --mesh-info | --anim-info | --pose-info | --bcres-info [archive-path]] <unencrypted.3ds>\n       %s --export-gltf <unencrypted.3ds> <bcres-path> <output.glb> [animation]\n       %s --export-texture <unencrypted.3ds> <bcres-path> <output.png> [index [level]]\n       %s --export-video <unencrypted.3ds> <moflex-path> <output.mkv> [stream-id]\n       %s --waves <unencrypted.3ds> [sound-archive-path]\n       %s --export-wave <unencrypted.3ds> <sound-archive-path> <file> <wave> <output.wav>\n"
 #define MAX_TEXTURE_SIZE (UINT64_C(256) << 20)
 #define MAX_CONTAINER_SIZE (UINT64_C(256) << 20)
 #define MAX_ARCHIVE_DEPTH 8
@@ -122,6 +124,10 @@ struct listing {
     int export_gltf;
     int export_texture;
     int export_video;
+    int waves;
+    int export_wave;
+    uint32_t wave_file;
+    uint32_t wave_index;
     int video_done;
     int video_stream;
     uint32_t texture_index;
@@ -1748,6 +1754,107 @@ static rom3ds_result print_csar(struct listing *listing, const char *label,
     return ROM3DS_OK;
 }
 
+struct wave_scan {
+    struct listing *listing;
+    const char *label;
+    int found;
+};
+
+static void report_wave(struct wave_scan *scan, uint32_t file, uint32_t wave,
+                        rom3ds_result result)
+{
+    report_error(scan->listing->log, "%s file=%u wave=%u: %s\n", scan->label,
+                 file, wave, rom3ds_error_string(result));
+    ++scan->listing->failures;
+}
+
+static int print_wave_archive(const csar_file *file, void *user)
+{
+    struct wave_scan *scan = user;
+    cwar_info archive;
+    uint32_t i;
+
+    if (!file->data || file->size < 4 || memcmp(file->data, "CWAR", 4) != 0)
+        return 0;
+    if (cwar_parse(file->data, (size_t)file->size, &archive) != ROM3DS_OK) {
+        report_error(scan->listing->log, "%s file=%u: invalid wave archive\n",
+                     scan->label, file->index);
+        ++scan->listing->failures;
+        return 0;
+    }
+    for (i = 0; i < archive.wave_count; i++) {
+        const unsigned char *data;
+        size_t size;
+        cwav_info info;
+        rom3ds_result result = cwar_wave(&archive, i, &data, &size);
+
+        if (result == ROM3DS_OK) result = cwav_parse(data, size, &info);
+        if (result != ROM3DS_OK) {
+            report_wave(scan, file->index, i, result);
+        } else if (printf("%s file=%u wave=%u %s %uHz channels=%u frames=%u loop=%s\n",
+                          scan->label, file->index, i,
+                          cwav_encoding_name(info.encoding), info.sample_rate,
+                          info.channels, info.sample_count,
+                          info.loops ? "yes" : "no") < 0) {
+            scan->listing->error = ROM3DS_IO_ERROR;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int export_archive_wave(const csar_file *file, void *user)
+{
+    struct wave_scan *scan = user;
+    struct listing *listing = scan->listing;
+    cwar_info archive;
+    cwav_info info;
+    const unsigned char *data;
+    size_t size;
+    rom3ds_result result;
+
+    if (file->index != listing->wave_file) return 0;
+    if (!file->data || file->size < 4 || memcmp(file->data, "CWAR", 4) != 0 ||
+        cwar_parse(file->data, (size_t)file->size, &archive) != ROM3DS_OK ||
+        listing->wave_index >= archive.wave_count)
+        return 1;
+    scan->found = 1;
+    result = cwar_wave(&archive, listing->wave_index, &data, &size);
+    if (result == ROM3DS_OK) result = cwav_parse(data, size, &info);
+    if (result == ROM3DS_OK) result = export_wave(&info, listing->export_path);
+    if (result != ROM3DS_OK)
+        report_wave(scan, file->index, listing->wave_index, result);
+    else if (printf("%s file=%u wave=%u -> %s\n", scan->label, file->index,
+                    listing->wave_index, listing->export_path) < 0)
+        listing->error = ROM3DS_IO_ERROR;
+    return 1;
+}
+
+static rom3ds_result scan_waves(struct listing *listing, const char *label,
+                                const unsigned char *buffer, size_t size)
+{
+    struct wave_scan scan = {listing, label, 0};
+    csar_info info;
+    rom3ds_result result;
+
+    if (listing->filter && (listing->export_wave ? strcmp(label, listing->filter) != 0
+                                                 : !inside(label, listing->filter)))
+        return ROM3DS_OK;
+    result = csar_parse(buffer, size, &info);
+    if (result != ROM3DS_OK) return result;
+    listing->matched = 1;
+    if (!listing->export_wave)
+        return csar_list_files(&info, print_wave_archive, &scan);
+    listing->exported = 1;
+    result = csar_list_files(&info, export_archive_wave, &scan);
+    if (result == ROM3DS_OK && !scan.found) {
+        report_error(listing->log, "%s: no wave %u in file %u\n", label,
+                     listing->wave_index, listing->wave_file);
+        ++listing->failures;
+    }
+    return result;
+}
+
 static rom3ds_result print_font(struct listing *listing, const char *label,
                                 const unsigned char *buffer, size_t size)
 {
@@ -1869,8 +1976,10 @@ static void scan_models(struct listing *listing, const char *label,
         result = size >= 4 && memcmp(buffer, "CFNT", 4) == 0
             ? print_font(listing, label, buffer, size) : ROM3DS_OK;
     } else if (listing->csar) {
-        result = size >= 4 && memcmp(buffer, "CSAR", 4) == 0
-            ? print_csar(listing, label, buffer, size) : ROM3DS_OK;
+        result = size >= 4 && memcmp(buffer, "CSAR", 4) != 0 ? ROM3DS_OK
+            : listing->waves || listing->export_wave
+            ? scan_waves(listing, label, buffer, size)
+            : print_csar(listing, label, buffer, size);
     } else if (listing->messages) {
         result = size >= 4 && memcmp(buffer, "MsgS", 4) == 0
             ? print_messages(listing, label, buffer, size) : ROM3DS_OK;
@@ -2003,7 +2112,8 @@ static int list_entry(const rom3ds_entry *entry, void *user)
         } else if (listing->models) {
             if ((has_extension(entry->name, ".bcres") ||
                  has_extension(entry->name, ".arc") ||
-                 has_extension(entry->name, ".zrc")) &&
+                 has_extension(entry->name, ".zrc") ||
+                 (listing->csar && has_extension(entry->name, ".bcsar"))) &&
                 print_models(listing, entry, path)) {
                 free(path);
                 return 1;
@@ -2063,6 +2173,8 @@ int main(int argc, char **argv)
         strcmp(argv[1], "--export-gltf") != 0 &&
         strcmp(argv[1], "--export-texture") != 0 &&
         strcmp(argv[1], "--export-video") != 0 &&
+        strcmp(argv[1], "--waves") != 0 &&
+        strcmp(argv[1], "--export-wave") != 0 &&
         strcmp(argv[1], "--bcres-info") != 0) {
         rom_path = argv[1];
     } else if (argc == 3 && strcmp(argv[1], "--textures") == 0) {
@@ -2159,6 +2271,29 @@ int main(int argc, char **argv)
             if (!*argv[5] || *end || errno == ERANGE || value > 255) rom_path = NULL;
             else listing.video_stream = (int)value;
         }
+    } else if ((argc == 3 || argc == 4) && strcmp(argv[1], "--waves") == 0) {
+        listing.models = 1;
+        listing.csar = 1;
+        listing.waves = 1;
+        rom_path = argv[2];
+        if (argc == 4) listing.filter = argv[3];
+    } else if (argc == 7 && strcmp(argv[1], "--export-wave") == 0) {
+        uint32_t *numbers[2] = {&listing.wave_file, &listing.wave_index};
+        listing.models = 1;
+        listing.csar = 1;
+        listing.export_wave = 1;
+        rom_path = argv[2];
+        listing.filter = argv[3];
+        listing.export_path = argv[6];
+        for (i = 0; i < 2; ++i) {
+            char *end;
+            unsigned long value;
+            errno = 0;
+            value = strtoul(argv[4 + i], &end, 10);
+            if (argv[4 + i][0] < '0' || argv[4 + i][0] > '9' || *end ||
+                errno == ERANGE || value > UINT32_MAX) rom_path = NULL;
+            else *numbers[i] = (uint32_t)value;
+        }
     } else if ((argc == 3 || argc == 4) && strcmp(argv[1], "--bcres-info") == 0) {
         listing.models = 1;
         listing.bcres_info = 1;
@@ -2180,15 +2315,16 @@ int main(int argc, char **argv)
         return 1;
     }
     if (argc == 2 && strcmp(argv[1], "--help") == 0) {
-        printf(USAGE, argv[0], argv[0], argv[0], argv[0]);
+        printf(USAGE, argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
         goto done;
     }
     if (!rom_path) {
-        report_error(log, USAGE, argv[0], argv[0], argv[0], argv[0]);
+        report_error(log, USAGE, argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
         status = 1;
         goto done;
     }
-    if ((listing.export_gltf || listing.export_texture || listing.export_video) && (same_file(listing.export_path, rom_path) != 0 ||
+    if ((listing.export_gltf || listing.export_texture || listing.export_video ||
+         listing.export_wave) && (same_file(listing.export_path, rom_path) != 0 ||
                                same_file(listing.export_path, ERROR_LOG) != 0 ||
                                strcmp(listing.export_path, ERROR_LOG) == 0)) {
         report_error(log, "Cannot overwrite %s: it is the input image or the error log\n",
@@ -2229,6 +2365,7 @@ int main(int argc, char **argv)
     }
     if (listing.filter && result == ROM3DS_OK && !listing.matched) {
         report_error(log, listing.export_video ? "%s: no video found at %s\n" :
+                     listing.csar ? "%s: no sound archive found at %s\n" :
                      "%s: no bcres found at %s\n", rom_path, listing.filter);
         status = 1;
     }

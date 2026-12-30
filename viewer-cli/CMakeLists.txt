@@ -1,4 +1,4 @@
-add_executable(3dsrom-viewer main.c)
+add_executable(3dsrom-viewer main.c wave_export.c)
 target_link_libraries(3dsrom-viewer PRIVATE 3dsrom::3dsrom)
 if(ROM3DS_ENABLE_MOBICLIP)
     find_package(PkgConfig REQUIRED)
