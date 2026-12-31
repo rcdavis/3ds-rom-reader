@@ -239,6 +239,48 @@ static void test_video_assembly(void)
     moflex_video_assembler_close(a);
 }
 
+static void test_media_assembly(void)
+{
+    unsigned char b[128];
+    struct memory memory = {b, sizeof b, 0};
+    moflex_reader r;
+    moflex_media_assembler *a;
+    moflex_media_packet packet_out;
+    unsigned pos = 0;
+    int available;
+
+    fixture(b);
+    b[11] = 100;
+    memset(b + 44, 0, 12);
+    put_bits(b + 44, &pos, 1, 1);
+    put_bits(b + 44, &pos, 1, 1);
+    put_bits(b + 44, &pos, 1, 1);
+    put_bits(b + 44, &pos, 1, 1);
+    put_bits(b + 44, &pos, 0, 1);
+    put_bits(b + 44, &pos, 1, 1);
+    put_bits(b + 44, &pos, 1, 1);
+    put_bits(b + 44, &pos, 10, 28);
+    put_bits(b + 44, &pos, 1, 13);
+    pos = (pos + 7) / 8;
+    memcpy(b + 44 + pos, "xy", 2);
+    CHECK(moflex_open(&r, sizeof b, read_memory, &memory) == ROM3DS_OK);
+    CHECK(moflex_media_assembler_open(&r, 8, &a) == ROM3DS_OK);
+    CHECK(moflex_media_assembler_next(a, &packet_out, &available) == ROM3DS_OK && available);
+    CHECK(packet_out.stream.type == MOFLEX_AUDIO && packet_out.timestamp == 90 &&
+          packet_out.size == 2 && memcmp(packet_out.data, "xy", 2) == 0);
+    CHECK(moflex_media_assembler_next(a, &packet_out, &available) == ROM3DS_OK && available);
+    CHECK(packet_out.stream.type == MOFLEX_VIDEO && packet_out.timestamp == 123 &&
+          packet_out.size == 6 && memcmp(packet_out.data, "abcdef", 6) == 0);
+    CHECK(moflex_media_assembler_next(a, &packet_out, &available) == ROM3DS_OK && !available);
+    moflex_media_assembler_close(a);
+
+    b[11] = 1;
+    CHECK(moflex_open(&r, sizeof b, read_memory, &memory) == ROM3DS_OK);
+    CHECK(moflex_media_assembler_open(&r, 8, &a) == ROM3DS_OK);
+    CHECK(moflex_media_assembler_next(a, &packet_out, &available) == ROM3DS_INVALID_FORMAT);
+    moflex_media_assembler_close(a);
+}
+
 struct walk {
     rom3ds *rom;
     rom3ds_entry file;
@@ -343,6 +385,7 @@ int main(int argc, char **argv)
     } else {
         test_fixture();
         test_video_assembly();
+        test_media_assembly();
     }
     return 0;
 }

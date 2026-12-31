@@ -1,6 +1,7 @@
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/pixfmt.h>
+#include <libavutil/intreadwrite.h>
 
 #include <errno.h>
 #include <stdint.h>
@@ -54,16 +55,26 @@ int main(int argc, char **argv)
     AVFrame *frame;
     AVPacket *packet;
     AVStream *stream;
-    int count = 0, mode, result;
+    int count = 0, mode, result, audio = 0, audio_samples = 0;
 
     CHECK(argc == 3);
+    audio = strcmp(argv[2], "audio") == 0 ? 1 :
+            strcmp(argv[2], "pcm") == 0 ? 2 :
+            strcmp(argv[2], "fast") == 0 ? 3 : 0;
     mode = strcmp(argv[2], "right-first") == 0 ? 1 :
-           strcmp(argv[2], "mono") == 0 ? 2 : 0;
+           (strcmp(argv[2], "mono") == 0 || audio) ? 2 : 0;
     CHECK(mode || strcmp(argv[2], "left-first") == 0);
     CHECK(avformat_open_input(&format, argv[1], NULL, NULL) == 0);
     CHECK(avformat_find_stream_info(format, NULL) >= 0);
-    CHECK(strstr(format->iformat->name, "matroska") && format->nb_streams == 1);
+    CHECK(strstr(format->iformat->name, "matroska") &&
+          format->nb_streams == (unsigned)(audio ? 2 : 1));
     stream = format->streams[0];
+    if (audio) {
+        AVCodecParameters *p = format->streams[1]->codecpar;
+        CHECK(p->codec_id == (audio == 3 ? AV_CODEC_ID_PCM_F32LE : AV_CODEC_ID_PCM_S16LE) &&
+              p->sample_rate == 24000 &&
+              p->ch_layout.nb_channels == 2);
+    }
     CHECK(stream->codecpar->codec_id == AV_CODEC_ID_FFV1);
     CHECK(av_cmp_q(stream->avg_frame_rate,
                    mode == 1 ? (AVRational){2997, 100} :
@@ -77,6 +88,26 @@ int main(int argc, char **argv)
     CHECK(avcodec_parameters_to_context(decoder, stream->codecpar) >= 0);
     CHECK(avcodec_open2(decoder, codec, NULL) >= 0);
     while ((result = av_read_frame(format, packet)) >= 0) {
+        if (packet->stream_index == 1 && audio) {
+            int i;
+            CHECK(av_rescale_q(packet->pts, format->streams[1]->time_base,
+                               (AVRational){1, 1000}) == 5);
+            CHECK(packet->size == (audio == 2 ? 264 : audio == 3 ? 2048 : 1024));
+            if (audio == 1) {
+                for (i = 0; i < 256; ++i) {
+                    CHECK(AV_RL16(packet->data + i * 4) == 1000);
+                    CHECK(AV_RL16(packet->data + i * 4 + 2) == (uint16_t)-1000);
+                }
+            } else if (audio == 2) {
+                CHECK(AV_RL16(packet->data) == 0);
+                CHECK(AV_RL16(packet->data + 2) == 1000);
+                CHECK(AV_RL16(packet->data + 4) == 0);
+                CHECK(AV_RL16(packet->data + 6) == (uint16_t)-1000);
+            }
+            audio_samples += audio == 2 ? 66 : 256;
+            av_packet_unref(packet);
+            continue;
+        }
         CHECK(packet->stream_index == 0);
         CHECK(avcodec_send_packet(decoder, packet) >= 0);
         av_packet_unref(packet);
@@ -86,6 +117,7 @@ int main(int argc, char **argv)
     CHECK(avcodec_send_packet(decoder, NULL) >= 0);
     check_frames(decoder, stream, frame, &count, mode);
     CHECK(count == (mode == 2 ? 4 : 2));
+    CHECK(audio_samples == (audio == 2 ? 66 : audio ? 256 : 0));
     av_packet_free(&packet);
     av_frame_free(&frame);
     avcodec_free_context(&decoder);
