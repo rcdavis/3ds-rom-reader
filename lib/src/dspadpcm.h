@@ -8,13 +8,14 @@
  * frames, each a predictor/scale byte and 14 nibbles. The caller must check
  * that the frame is in bounds and its predictor index is at most 7.
  */
-static int16_t dsp_adpcm_sample(const unsigned char *data, uint32_t position,
-                                const int16_t coefficients[16],
-                                int32_t *history1, int32_t *history2)
+static int16_t dsp_adpcm_sample_header(const unsigned char *data, uint32_t position,
+                                       const int16_t coefficients[16],
+                                       int32_t *history1, int32_t *history2,
+                                       unsigned header)
 {
     const unsigned char *frame = data + (size_t)(position / 14) * 8;
     uint32_t index = position % 14;
-    unsigned header = frame[0], byte = frame[1 + index / 2];
+    unsigned byte = frame[1 + index / 2];
     int nibble = index % 2 ? byte & 15 : byte >> 4;
     int64_t v;
 
@@ -28,6 +29,15 @@ static int16_t dsp_adpcm_sample(const unsigned char *data, uint32_t position,
     *history2 = *history1;
     *history1 = (int32_t)v;
     return (int16_t)v;
+}
+
+static int16_t dsp_adpcm_sample(const unsigned char *data, uint32_t position,
+                                const int16_t coefficients[16],
+                                int32_t *history1, int32_t *history2)
+{
+    unsigned header = data[(size_t)(position / 14) * 8];
+    return dsp_adpcm_sample_header(data, position, coefficients, history1,
+                                   history2, header);
 }
 
 #endif

@@ -1,6 +1,7 @@
 #include "3dscsar.h"
 #include "3dscwav.h"
 #include "3dscwsd.h"
+#include "3dseffect.h"
 #include "cwav_fixture.h"
 
 #include <stdio.h>
@@ -158,6 +159,118 @@ static void test_sound_settings(void)
     CHECK(cwsd_sound_settings_at(&info, 0, &sound) == ROM3DS_INVALID_FORMAT);
 }
 
+static void test_effect(void)
+{
+    unsigned char b[NAMED_CSAR_FIXTURE_SIZE];
+    unsigned char *wsd = b + 0x188 + CWAR_FIXTURE_SIZE;
+    unsigned char *wav = b + 0x188 + 0x68;
+    csar_info archive;
+    effect3ds *effect;
+    int16_t samples[512];
+    size_t frames, total;
+
+    csar_named_fixture(b);
+    CHECK(csar_parse(b, sizeof b, &archive) == ROM3DS_OK);
+    CHECK(effect3ds_open(&archive, 0, 0, 1, &effect) == ROM3DS_LIMIT_EXCEEDED);
+    wav_put32(wsd + 0x40, 4);
+    CHECK(effect3ds_open(&archive, 0, 0, 1024, &effect) == ROM3DS_INVALID_FORMAT);
+    wav_put32(wsd + 0x40, 0);
+    CHECK(effect3ds_open(&archive, 0, 0, 1024, &effect) == ROM3DS_OK);
+    CHECK(effect3ds_sample_rate(effect) == 22050);
+    CHECK(effect3ds_read(effect, samples, 2, &frames) == ROM3DS_OK && frames == 2);
+    CHECK(samples[0] == 71 && samples[1] == 71);
+    CHECK(samples[2] == -1 && samples[3] == -1);
+    CHECK(effect3ds_read(effect, samples, 256, &frames) == ROM3DS_OK && frames == 1);
+    CHECK(samples[0] == 23170 && samples[1] == 23170);
+    CHECK(effect3ds_read(effect, samples, 256, &frames) == ROM3DS_OK && frames == 0);
+    effect3ds_close(effect);
+
+    /* A left-panned sound at twice the source pitch. */
+    wav_put32(wsd + 0x80, 3);
+    wav_put32(wsd + 0x84, 0);
+    wav_put32(wsd + 0x88, 0x40000000);
+    CHECK(effect3ds_open(&archive, 0, 0, 1024, &effect) == ROM3DS_OK);
+    CHECK(effect3ds_read(effect, samples, 256, &frames) == ROM3DS_OK && frames == 2);
+    CHECK(samples[0] == 100 && samples[1] == 0);
+    CHECK(samples[2] == 32767 && samples[3] == 0);
+    effect3ds_close(effect);
+
+    /* A center-normalized pan curve retains unity gain in the center. */
+    wav_put32(b + 0x80 + 0x48 + 0x14 + 0x14, 2);
+    wav_put32(b + 0x80 + 0x48 + 0x14 + 0x18, 0x0100);
+    wav_put32(wsd + 0x80, 0);
+    CHECK(effect3ds_open(&archive, 0, 0, 1024, &effect) == ROM3DS_OK);
+    CHECK(effect3ds_read(effect, samples, 1, &frames) == ROM3DS_OK && frames == 1);
+    CHECK(samples[0] == 100 && samples[1] == 100);
+    effect3ds_close(effect);
+    wav_put32(b + 0x80 + 0x48 + 0x14 + 0x14, 1);
+    wav_put32(b + 0x80 + 0x48 + 0x14 + 0x18, 0);
+
+    /* A loop must have an explicit hold time and stops after release. */
+    wav_put32(wsd + 0x80, 0);
+    wav[0x49] = 1;
+    CHECK(effect3ds_open(&archive, 0, 0, 1024, &effect) == ROM3DS_INVALID_ARGUMENT);
+    CHECK(effect3ds_open(&archive, 0, 1, 1024, &effect) == ROM3DS_OK);
+    total = 0;
+    do {
+        CHECK(effect3ds_read(effect, samples, 17, &frames) == ROM3DS_OK);
+        total += frames;
+    } while (frames);
+    CHECK(total >= 23 && total <= 134);
+    effect3ds_close(effect);
+
+    /* A DSP loop uses its stored history rather than the first-pass history. */
+    wav[0x48] = CWAV_DSP_ADPCM;
+    wav_put32(wav + 0x50, 1);
+    wav[0x7d] = 8;
+    wav[0x7c + 5] = 4;
+    wav[0x7c + 0x22] = 10;
+    wav[0x7c + 0x26] = 0x10;
+    wav[0x7c + 0x28] = 20;
+    wav[0xc8] = 0;
+    wav[0xc9] = 0x1f;
+    wav[0xca] = 0x70;
+    CHECK(effect3ds_open(&archive, 0, 1, 1024, &effect) == ROM3DS_OK);
+    CHECK(effect3ds_read(effect, samples, 5, &frames) == ROM3DS_OK && frames == 5);
+    CHECK(samples[0] == 8 && samples[2] == 7 && samples[4] == 12);
+    CHECK(samples[6] == 6 && samples[8] == 8);
+    effect3ds_close(effect);
+    wav[0x7c + 0x26] = 0x80;
+    CHECK(effect3ds_open(&archive, 0, 1, 1024, &effect) == ROM3DS_INVALID_FORMAT);
+
+    cwav_fixture(wav);
+    wav[0x49] = 1;
+    wav_put32(wsd + 0x80, 0x200);
+    wav_put32(wsd + 0x84, 0x10);
+    wav_put32(wsd + 0x94, 8);
+    wsd[0x98] = wsd[0x99] = wsd[0x9a] = wsd[0x9b] = 127;
+    wsd[0x9c] = 126;
+    CHECK(effect3ds_open(&archive, 0, 10, 1024, &effect) == ROM3DS_OK);
+    total = 0;
+    do {
+        CHECK(effect3ds_read(effect, samples, 256, &frames) == ROM3DS_OK);
+        total += frames;
+    } while (frames);
+    CHECK(total >= 990 && total <= 1300);
+    effect3ds_close(effect);
+
+    wav_put32(wav + 0x4c, 10);
+    CHECK(effect3ds_open(&archive, 0, 1, 1024, &effect) == ROM3DS_OK);
+    CHECK(effect3ds_read(effect, samples, 256, &frames) == ROM3DS_OK && frames == 1);
+    effect3ds_close(effect);
+
+    wav[0x49] = 0;
+    wav_put32(wsd + 0x80, 0x200);
+    wav_put32(wsd + 0x84, 0x10);
+    wav_put32(wsd + 0x94, 8);
+    wsd[0x98] = 0;
+    wsd[0x99] = wsd[0x9a] = wsd[0x9b] = wsd[0x9c] = 127;
+    CHECK(effect3ds_open(&archive, 0, 0, 1024, &effect) == ROM3DS_OK);
+    CHECK(effect3ds_read(effect, samples, 256, &frames) == ROM3DS_OK && frames == 3);
+    CHECK(samples[4] < 100);
+    effect3ds_close(effect);
+}
+
 static void test_dsp(void)
 {
     unsigned char b[CWAV_FIXTURE_SIZE];
@@ -211,6 +324,7 @@ int main(void)
     test_archive();
     test_names();
     test_sound_settings();
+    test_effect();
     test_dsp();
     test_invalid();
     return 0;

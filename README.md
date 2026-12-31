@@ -346,8 +346,7 @@ if (csar_sound_at(&info, i, &sound) == ROM3DS_OK &&
 `cwsd_note_count` returns the number of notes in a wave sound.
 `cwsd_sound_settings_at` reads its sound-level pan, pitch, sends and ADSHR
 envelope; absent options use the format's defaults. `csar_sound_at` also
-returns the archive's volume and pan mode and curve. These are stored settings:
-the library does not yet render them.
+returns the archive's volume and pan mode and curve.
 
 ## CWAR and CWAV waves
 
@@ -374,8 +373,43 @@ if (cwar_parse(file->data, file->size, &archive) == ROM3DS_OK)
 become interleaved signed 16-bit samples, IMA ADPCM returns
 `ROM3DS_UNSUPPORTED`, and looping waves are not repeated. All buffers must stay
 alive while in use. Sequences (CSEQ) and instrument banks (CBNK) are not
-interpreted, so there is no music synthesis. CWSD playback settings can be read,
-but effects are not rendered with those settings.
+interpreted, so there is no music synthesis.
+
+## Sound-effect rendering
+
+`3dseffect.h` renders a CSAR wave sound's first note to interleaved stereo PCM16,
+applying its archive volume and CWSD pitch, pan, main send and ADSHR envelope.
+For example:
+
+```c
+effect3ds *effect = NULL;
+rom3ds_result result = effect3ds_open(&info, sound_index, 0,
+                                      64 * 1024 * 1024, &effect);
+if (result == ROM3DS_OK) {
+    int16_t samples[1024 * 2];
+    size_t frames;
+    uint32_t rate = effect3ds_sample_rate(effect);
+    while ((result = effect3ds_read(effect, samples, 1024, &frames)) == ROM3DS_OK
+           && frames != 0)
+        consume_samples(samples, frames, rate);
+}
+effect3ds_close(effect);
+/* Check result for errors. */
+```
+
+The fourth argument limits decoded sample memory. A looping wave requires a
+nonzero duration in milliseconds: after that hold time the envelope releases,
+so output includes the release tail. A non-looping wave with duration zero plays
+to its natural end. DSP-ADPCM loops restore their stored loop context.
+The source archive need not remain in memory after `effect3ds_open`.
+
+The renderer is an approximation, not hardware emulation: pitch uses linear
+interpolation, envelope and pan curves are approximated, and output is dry
+stereo. Auxiliary sends and game-controlled effects, spatialization, timing and
+other runtime changes are not rendered. It supports PCM8, PCM16 and DSP-ADPCM
+waves with up to two channels, with CWSD and CWAR files embedded in the CSAR.
+Other encodings, unavailable files and unsupported pan settings return
+`ROM3DS_UNSUPPORTED`.
 
 ## CFNT fonts
 
@@ -630,6 +664,21 @@ name table, including all of those in *Kid Icarus: Uprising*, show no names.
 `--waves` accepts an optional path to limit the listing. WAV export needs no
 extra libraries. An existing output is overwritten (but never the input ROM or
 the error log).
+
+List wave sound definitions by their CSAR sound index and render one as a dry
+stereo WAV:
+
+```sh
+./build/viewer-cli/3dsrom-viewer --sound-effects "path/to/game.3ds" \
+    "/us/0.arc!resident/02.snd"
+./build/viewer-cli/3dsrom-viewer --export-effect "path/to/game.3ds" \
+    "/us/0.arc!resident/02.snd" 0 effect.wav
+```
+
+For a looping effect, append its hold duration in milliseconds, for example
+`effect.wav 3000`; its release tail may extend the output. The same renderer
+limitations described above apply. Existing output is overwritten, but not the
+input ROM or error log.
 
 To describe each `CFNT` font found inside the archives:
 

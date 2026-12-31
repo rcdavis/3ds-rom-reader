@@ -110,6 +110,77 @@ if(status STREQUAL "0" OR NOT error MATCHES "Usage:")
     message(FATAL_ERROR "Negative wave index was accepted: ${error}")
 endif()
 
+execute_process(COMMAND "${VIEWER}" --sound-effects "${work_dir}/cli-waves.3ds" /game.bcsar
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT status STREQUAL "0" OR NOT error STREQUAL ""
+   OR NOT output STREQUAL "/game.bcsar sound=0 name=SE_B\n/game.bcsar sound=1 name=SE_A\n")
+    message(FATAL_ERROR "Unexpected effect listing: ${status}, ${output}, ${error}")
+endif()
+
+file(REMOVE "${work_dir}/effect.wav")
+execute_process(COMMAND "${VIEWER}" --export-effect "${work_dir}/cli-waves.3ds"
+    /game.bcsar 0 "${work_dir}/effect.wav"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status ERROR_VARIABLE error OUTPUT_QUIET)
+if(NOT status STREQUAL "0" OR NOT error STREQUAL "")
+    message(FATAL_ERROR "Effect export failed: ${status}, ${error}")
+endif()
+file(READ "${work_dir}/effect.wav" effect_wav HEX)
+set(expected_effect "524946463000000057415645666d74201000000001000200225600008858010004001000646174610c00000047004700ffffffff825a825a")
+if(NOT effect_wav STREQUAL expected_effect)
+    message(FATAL_ERROR "Unexpected effect WAV: ${effect_wav}")
+endif()
+
+file(REMOVE "${work_dir}/effect.wav")
+execute_process(COMMAND "${VIEWER}" --export-effect "${work_dir}/cli-loop-effect.3ds"
+    /game.bcsar 0 "${work_dir}/effect.wav"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status ERROR_VARIABLE error OUTPUT_QUIET)
+if(status STREQUAL "0" OR NOT error MATCHES "looping effects require duration-ms"
+   OR EXISTS "${work_dir}/effect.wav")
+    message(FATAL_ERROR "Loop without duration was not rejected: ${error}")
+endif()
+check_log("${error}")
+execute_process(COMMAND "${VIEWER}" --export-effect "${work_dir}/cli-loop-effect.3ds"
+    /game.bcsar 0 "${work_dir}/effect.wav" 10
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status ERROR_VARIABLE error OUTPUT_QUIET)
+if(NOT status STREQUAL "0" OR NOT error STREQUAL "" OR NOT EXISTS "${work_dir}/effect.wav")
+    message(FATAL_ERROR "Loop effect export failed: ${status}, ${error}")
+endif()
+file(SIZE "${work_dir}/effect.wav" effect_size)
+if(effect_size LESS 928 OR effect_size GREATER 1376)
+    message(FATAL_ERROR "Loop effect has an unexpected duration: ${effect_size}")
+endif()
+
+execute_process(COMMAND "${VIEWER}" --export-effect "${work_dir}/cli-waves.3ds"
+    /game.bcsar 0 "${work_dir}/effect.wav" 0
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status ERROR_VARIABLE error OUTPUT_QUIET)
+if(status STREQUAL "0" OR NOT error MATCHES "Usage:")
+    message(FATAL_ERROR "Zero explicit duration was accepted: ${error}")
+endif()
+check_log("${error}")
+
+execute_process(COMMAND "${VIEWER}" --export-effect "${work_dir}/cli-waves.3ds"
+    /game.bcsar 0 "${work_dir}/cli-waves.3ds"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status ERROR_VARIABLE error OUTPUT_QUIET)
+if(status STREQUAL "0" OR NOT error MATCHES "Cannot overwrite")
+    message(FATAL_ERROR "Effect export did not protect the ROM: ${error}")
+endif()
+check_log("${error}")
+
+execute_process(COMMAND "${VIEWER}" --export-effect "${work_dir}/cli-waves.3ds"
+    /game.bcsar 100 "${work_dir}/effect.wav"
+    WORKING_DIRECTORY "${work_dir}"
+    RESULT_VARIABLE status ERROR_VARIABLE error OUTPUT_QUIET)
+if(status STREQUAL "0" OR NOT error MATCHES "no sound 100")
+    message(FATAL_ERROR "Missing effect was not reported: ${error}")
+endif()
+check_log("${error}")
+
 execute_process(COMMAND "${VIEWER}" --textures "${work_dir}/cli-textures.3ds"
     WORKING_DIRECTORY "${work_dir}"
     RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
