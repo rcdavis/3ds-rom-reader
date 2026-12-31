@@ -344,6 +344,10 @@ if (csar_sound_at(&info, i, &sound) == ROM3DS_OK &&
 ```
 
 `cwsd_note_count` returns the number of notes in a wave sound.
+`cwsd_sound_settings_at` reads its sound-level pan, pitch, sends and ADSHR
+envelope; absent options use the format's defaults. `csar_sound_at` also
+returns the archive's volume and pan mode and curve. These are stored settings:
+the library does not yet render them.
 
 ## CWAR and CWAV waves
 
@@ -370,8 +374,8 @@ if (cwar_parse(file->data, file->size, &archive) == ROM3DS_OK)
 become interleaved signed 16-bit samples, IMA ADPCM returns
 `ROM3DS_UNSUPPORTED`, and looping waves are not repeated. All buffers must stay
 alive while in use. Sequences (CSEQ) and instrument banks (CBNK) are not
-interpreted, so there is no music synthesis. CWSD sound-effect definitions are
-only used to find the wave each note plays, not their volume, pitch or envelope.
+interpreted, so there is no music synthesis. CWSD playback settings can be read,
+but effects are not rendered with those settings.
 
 ## CFNT fonts
 

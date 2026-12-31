@@ -41,6 +41,8 @@ typedef struct {
     uint32_t file_index;
     /* For a wave sound, its entry in the CWSD file; otherwise zero. */
     uint32_t wave_sound_index;
+    /* Archive volume (0-127) and the stored pan mode and curve. */
+    uint8_t volume, pan_mode, pan_curve;
 } csar_sound;
 
 typedef struct {

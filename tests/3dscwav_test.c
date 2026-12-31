@@ -78,6 +78,22 @@ static void test_names(void)
     CHECK(wave.wave_archive_index == 0 && wave.wave_index == 0);
     CHECK(csar_wave_archive_file(&sounds, 0, &archive) == ROM3DS_OK && archive == 0);
 
+    b[0x80 + 0x48 + 0x14 + 8] = 90;
+    wav_put32(b + 0x80 + 0x48 + 0x14 + 0x14, 2);
+    wav_put32(b + 0x80 + 0x48 + 0x14 + 0x18, 0x0201);
+    CHECK(csar_sound_at(&sounds, 0, &sound) == ROM3DS_OK);
+    CHECK(sound.volume == 90 && sound.pan_mode == 1 && sound.pan_curve == 2);
+    wav_put32(b + 0x80 + 0x48 + 0x14 + 0x14, 3);
+    wav_put32(b + 0x80 + 0x48 + 0x14 + 0x18, 0);
+    wav_put32(b + 0x80 + 0x48 + 0x14 + 0x1c, 0x0301);
+    wav_put32(b + 0x80 + 0x48 + 0x14 + 0x10, 0x20);
+    CHECK(csar_sound_at(&sounds, 0, &sound) == ROM3DS_OK);
+    CHECK(strcmp(sound.name, "SE_B") == 0 &&
+          sound.pan_mode == 1 && sound.pan_curve == 3);
+    wav_put32(b + 0x80 + 0x48 + 0x14 + 0x10, 0x1c);
+    wav_put32(b + 0x80 + 0x48 + 0x14 + 0x1c, 0);
+    wav_put32(b + 0x80 + 0x48 + 0x14 + 0x14, 1);
+
     /* A note naming a wave ID that does not exist. */
     wav_put32(b + 0x188 + CWAR_FIXTURE_SIZE + 0x20 + 0x54, 1);
     CHECK(cwsd_note_wave(&data, 0, 0, &wave) == ROM3DS_INVALID_FORMAT);
@@ -89,6 +105,57 @@ static void test_names(void)
     /* A string count larger than the block. */
     wav_put32(b + 0x40 + 0x18, 0x20000000);
     CHECK(csar_parse(b, sizeof b, &sounds) == ROM3DS_INVALID_FORMAT);
+}
+
+static void test_sound_settings(void)
+{
+    unsigned char b[0xc0] = {0};
+    unsigned char *settings = b + 0x80;
+    cwsd_info info;
+    cwsd_sound_settings sound;
+
+    cwsd_fixture(b);
+    wav_put32(b + 0xc, sizeof b);
+    wav_put32(b + 0x1c, sizeof b - 0x20);
+    wav_put32(b + 0x50, 0x4901);
+    wav_put32(b + 0x54, 0x30);
+    CHECK(cwsd_parse(b, sizeof b, &info) == ROM3DS_OK);
+    CHECK(cwsd_sound_settings_at(&info, 0, &sound) == ROM3DS_OK);
+    CHECK(sound.flags == 0 && sound.pan == 64 && sound.surround_pan == 0);
+    CHECK(sound.pitch == 1.0f && sound.main_send == 127 && sound.aux_sends == NULL);
+    CHECK(sound.envelope.attack == 127 && sound.envelope.release == 127);
+    CHECK(cwsd_sound_settings_at(&info, 1, &sound) == ROM3DS_INVALID_ARGUMENT);
+
+    wav_put32(settings, 0x303);
+    wav_put32(settings + 4, 0x2030);
+    wav_put32(settings + 8, 0x3fc00000); /* 1.5 */
+    wav_put32(settings + 12, 0x18);
+    wav_put32(settings + 16, 0x20);
+    settings[0x18] = 100;
+    settings[0x19] = 2;
+    settings[0x1a] = 7;
+    settings[0x1b] = 8;
+    wav_put32(settings + 0x24, 8);
+    settings[0x28] = 1;
+    settings[0x29] = 2;
+    settings[0x2a] = 3;
+    settings[0x2b] = 4;
+    settings[0x2c] = 5;
+    CHECK(cwsd_sound_settings_at(&info, 0, &sound) == ROM3DS_OK);
+    CHECK(sound.pan == 48 && sound.surround_pan == 32 && sound.pitch == 1.5f);
+    CHECK(sound.main_send == 100 && sound.aux_send_count == 2);
+    CHECK(sound.aux_sends[0] == 7 && sound.aux_sends[1] == 8);
+    CHECK(sound.envelope.attack == 1 && sound.envelope.decay == 2);
+    CHECK(sound.envelope.sustain == 3 && sound.envelope.hold == 4 &&
+          sound.envelope.release == 5);
+
+    wav_put32(settings + 12, 0x3f);
+    CHECK(cwsd_sound_settings_at(&info, 0, &sound) == ROM3DS_INVALID_FORMAT);
+    wav_put32(settings + 12, 0x18);
+    wav_put32(settings + 0x24, 0xffffffff);
+    CHECK(cwsd_sound_settings_at(&info, 0, &sound) == ROM3DS_INVALID_FORMAT);
+    wav_put32(b + 0x54, 0x6e);
+    CHECK(cwsd_sound_settings_at(&info, 0, &sound) == ROM3DS_INVALID_FORMAT);
 }
 
 static void test_dsp(void)
@@ -143,6 +210,7 @@ int main(void)
 {
     test_archive();
     test_names();
+    test_sound_settings();
     test_dsp();
     test_invalid();
     return 0;

@@ -249,7 +249,7 @@ rom3ds_result csar_sound_at(const csar_info *info, uint32_t index,
 {
     const unsigned char *p;
     uint64_t entry, detail;
-    csar_sound result_sound = {CSAR_SOUND_STREAM, NULL, 0, 0};
+    csar_sound result_sound = {0};
     rom3ds_result result;
 
     if (!sound) return ROM3DS_INVALID_ARGUMENT;
@@ -258,6 +258,7 @@ rom3ds_result csar_sound_at(const csar_info *info, uint32_t index,
     if (result != ROM3DS_OK) return result;
     p = info->info + entry;
     result_sound.file_index = u32(p);
+    result_sound.volume = p[8];
     switch (u16(p + 0xc)) {
     case DETAIL_STREAM:
         break;
@@ -278,6 +279,12 @@ rom3ds_result csar_sound_at(const csar_info *info, uint32_t index,
         if (!fits(entry, 0x1c, info->info_size)) return ROM3DS_INVALID_FORMAT;
         result = string_at(info, u32(p + 0x18), &result_sound.name);
         if (result != ROM3DS_OK) return result;
+    }
+    if (u32(p + 0x14) & 2) {
+        uint64_t pan = entry + 0x18 + ((u32(p + 0x14) & 1) ? 4 : 0);
+        if (!fits(pan, 4, info->info_size)) return ROM3DS_INVALID_FORMAT;
+        result_sound.pan_mode = info->info[pan];
+        result_sound.pan_curve = info->info[pan + 1];
     }
     *sound = result_sound;
     return ROM3DS_OK;
