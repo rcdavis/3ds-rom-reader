@@ -31,7 +31,7 @@
 #endif
 
 #define ERROR_LOG "3dsrom-viewer-error.log"
-#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --videos | --video-info | --messages | --sound-archives | --fonts | --icons | --cgfx-textures | --mesh-info | --anim-info | --pose-info | --bcres-info [archive-path]] <unencrypted.3ds>\n       %s --export-gltf <unencrypted.3ds> <bcres-path> <output.glb> [animation]\n       %s --export-texture <unencrypted.3ds> <bcres-path> <output.png> [index [level]]\n       %s --export-video <unencrypted.3ds> <moflex-path> <output.mkv> [stream-id]\n       %s --waves <unencrypted.3ds> [sound-archive-path]\n       %s --export-wave <unencrypted.3ds> <sound-archive-path> <file> <wave> <output.wav>\n"
+#define USAGE "Usage: %s [--textures | --texture-info | --models | --sounds | --sound-info | --videos | --video-info | --messages | --sound-archives | --fonts | --icons | --cgfx-textures | --mesh-info | --anim-info | --pose-info | --bcres-info [archive-path]] <unencrypted.3ds>\n       %s --export-gltf <unencrypted.3ds> <bcres-path> <output.glb> [animation]\n       %s --export-texture <unencrypted.3ds> <bcres-path> <output.png> [index [level]]\n       %s --export-video <unencrypted.3ds> <moflex-path> <output.mkv> [stream-id]\n       %s --waves <unencrypted.3ds> [sound-archive-path]\n       %s --export-wave <unencrypted.3ds> <sound-archive-path> <file> <wave> <output.wav>\n       %s --sound-effects <unencrypted.3ds> [sound-archive-path]\n       %s --export-effect <unencrypted.3ds> <sound-archive-path> <sound-index> <output.wav> [duration-ms]\n"
 #define MAX_TEXTURE_SIZE (UINT64_C(256) << 20)
 #define MAX_CONTAINER_SIZE (UINT64_C(256) << 20)
 #define MAX_ARCHIVE_DEPTH 8
@@ -127,6 +127,10 @@ struct listing {
     int export_video;
     int waves;
     int export_wave;
+    int effects;
+    int export_effect;
+    uint32_t effect_index;
+    uint32_t effect_duration_ms;
     uint32_t wave_file;
     uint32_t wave_index;
     int video_done;
@@ -1977,6 +1981,58 @@ static rom3ds_result scan_waves(struct listing *listing, const char *label,
     return result;
 }
 
+static rom3ds_result scan_effects(struct listing *listing, const char *label,
+                                 const unsigned char *buffer, size_t size)
+{
+    csar_info archive;
+    uint32_t i;
+    rom3ds_result result;
+
+    if (listing->filter && (listing->export_effect ?
+        strcmp(label, listing->filter) != 0 : !inside(label, listing->filter)))
+        return ROM3DS_OK;
+    result = csar_parse(buffer, size, &archive);
+    if (result != ROM3DS_OK) return result;
+    listing->matched = 1;
+    if (listing->export_effect) {
+        effect3ds *effect = NULL;
+        if (listing->effect_index >= archive.sound_count) {
+            report_error(listing->log, "%s: no sound %u\n", label, listing->effect_index);
+            ++listing->failures;
+            return ROM3DS_OK;
+        }
+        result = effect3ds_open(&archive, listing->effect_index,
+                                listing->effect_duration_ms, MAX_CONTAINER_SIZE, &effect);
+        if (result == ROM3DS_OK) result = export_effect(effect, listing->export_path);
+        effect3ds_close(effect);
+        if (result != ROM3DS_OK) {
+            report_error(listing->log, "%s sound=%u: %s%s\n", label,
+                         listing->effect_index, rom3ds_error_string(result),
+                         result == ROM3DS_INVALID_ARGUMENT && !listing->effect_duration_ms ?
+                         " (looping effects require duration-ms)" : "");
+            ++listing->failures;
+        } else if (printf("%s sound=%u -> %s\n", label, listing->effect_index,
+                          listing->export_path) < 0) {
+            listing->error = ROM3DS_IO_ERROR;
+        }
+        listing->exported = 1;
+        return ROM3DS_OK;
+    }
+    for (i = 0; i < archive.sound_count; ++i) {
+        csar_sound sound;
+        result = csar_sound_at(&archive, i, &sound);
+        if (result != ROM3DS_OK) return result;
+        if (sound.type != CSAR_SOUND_WAVE) continue;
+        printf("%s sound=%u", label, i);
+        if (sound.name) {
+            fputs(" name=", stdout);
+            print_name(sound.name);
+        }
+        if (putchar('\n') == EOF) return ROM3DS_IO_ERROR;
+    }
+    return ROM3DS_OK;
+}
+
 static rom3ds_result print_font(struct listing *listing, const char *label,
                                 const unsigned char *buffer, size_t size)
 {
@@ -2099,6 +2155,8 @@ static void scan_models(struct listing *listing, const char *label,
             ? print_font(listing, label, buffer, size) : ROM3DS_OK;
     } else if (listing->csar) {
         result = size >= 4 && memcmp(buffer, "CSAR", 4) != 0 ? ROM3DS_OK
+            : listing->effects || listing->export_effect
+            ? scan_effects(listing, label, buffer, size)
             : listing->waves || listing->export_wave
             ? scan_waves(listing, label, buffer, size)
             : print_csar(listing, label, buffer, size);
@@ -2297,6 +2355,8 @@ int main(int argc, char **argv)
         strcmp(argv[1], "--export-video") != 0 &&
         strcmp(argv[1], "--waves") != 0 &&
         strcmp(argv[1], "--export-wave") != 0 &&
+        strcmp(argv[1], "--sound-effects") != 0 &&
+        strcmp(argv[1], "--export-effect") != 0 &&
         strcmp(argv[1], "--bcres-info") != 0) {
         rom_path = argv[1];
     } else if (argc == 3 && strcmp(argv[1], "--textures") == 0) {
@@ -2416,6 +2476,27 @@ int main(int argc, char **argv)
                 errno == ERANGE || value > UINT32_MAX) rom_path = NULL;
             else *numbers[i] = (uint32_t)value;
         }
+    } else if ((argc == 3 || argc == 4) && strcmp(argv[1], "--sound-effects") == 0) {
+        listing.models = listing.csar = listing.effects = 1;
+        rom_path = argv[2];
+        if (argc == 4) listing.filter = argv[3];
+    } else if ((argc == 6 || argc == 7) && strcmp(argv[1], "--export-effect") == 0) {
+        uint32_t *numbers[2] = {&listing.effect_index, &listing.effect_duration_ms};
+        int args[2] = {4, 6};
+        listing.models = listing.csar = listing.export_effect = 1;
+        rom_path = argv[2];
+        listing.filter = argv[3];
+        listing.export_path = argv[5];
+        for (i = 0; i < (argc == 7 ? 2u : 1u); ++i) {
+            char *end;
+            unsigned long value;
+            errno = 0;
+            value = strtoul(argv[args[i]], &end, 10);
+            if (argv[args[i]][0] < '0' || argv[args[i]][0] > '9' || *end ||
+                errno == ERANGE || value > UINT32_MAX || (i == 1 && value == 0))
+                rom_path = NULL;
+            else *numbers[i] = (uint32_t)value;
+        }
     } else if ((argc == 3 || argc == 4) && strcmp(argv[1], "--bcres-info") == 0) {
         listing.models = 1;
         listing.bcres_info = 1;
@@ -2437,16 +2518,16 @@ int main(int argc, char **argv)
         return 1;
     }
     if (argc == 2 && strcmp(argv[1], "--help") == 0) {
-        printf(USAGE, argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
+        printf(USAGE, argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
         goto done;
     }
     if (!rom_path) {
-        report_error(log, USAGE, argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
+        report_error(log, USAGE, argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
         status = 1;
         goto done;
     }
     if ((listing.export_gltf || listing.export_texture || listing.export_video ||
-         listing.export_wave) && (same_file(listing.export_path, rom_path) != 0 ||
+         listing.export_wave || listing.export_effect) && (same_file(listing.export_path, rom_path) != 0 ||
                                same_file(listing.export_path, ERROR_LOG) != 0 ||
                                strcmp(listing.export_path, ERROR_LOG) == 0)) {
         report_error(log, "Cannot overwrite %s: it is the input image or the error log\n",

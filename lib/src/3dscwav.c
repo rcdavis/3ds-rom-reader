@@ -127,6 +127,12 @@ static int channel(cwav_info *info, uint32_t c, const unsigned char *block,
         info->coefficients[c][i] = s16(block + adpcm + i * 2);
     info->history1[c] = s16(block + adpcm + 0x22);
     info->history2[c] = s16(block + adpcm + 0x24);
+    if (info->loops) {
+        if (!fits(adpcm, 0x2c, block_size)) return 0;
+        info->loop_predictor_scale[c] = (uint16_t)u16(block + adpcm + 0x26);
+        info->loop_history1[c] = s16(block + adpcm + 0x28);
+        info->loop_history2[c] = s16(block + adpcm + 0x2a);
+    }
     return 1;
 }
 
@@ -212,11 +218,16 @@ rom3ds_result cwav_decoder_read(cwav_decoder *decoder, int16_t *output,
     while (n < capacity_frames && decoder->position < info->sample_count) {
         uint32_t position = decoder->position, c;
         if (info->encoding == CWAV_DSP_ADPCM)
-            for (c = 0; c < info->channels; c++)
-                if ((info->data[c][(size_t)(position / 14) * 8] >> 4) > 7) {
+            for (c = 0; c < info->channels; c++) {
+                unsigned header = decoder->loop_context &&
+                    position / 14 == info->loop_start / 14 ?
+                    info->loop_predictor_scale[c] :
+                    info->data[c][(size_t)(position / 14) * 8];
+                if (header > 255 || (header >> 4) > 7) {
                     *frames_read = n;
                     return ROM3DS_INVALID_FORMAT;
                 }
+            }
         for (c = 0; c < info->channels; c++) {
             const unsigned char *p = info->data[c];
             int16_t value;
@@ -225,15 +236,34 @@ rom3ds_result cwav_decoder_read(cwav_decoder *decoder, int16_t *output,
                                                      : p[position] - 256) * 256);
             else if (info->encoding == CWAV_PCM16)
                 value = s16(p + (size_t)position * 2);
+            else if (decoder->loop_context && position / 14 == info->loop_start / 14)
+                value = dsp_adpcm_sample_header(p, position, info->coefficients[c],
+                                                &decoder->history1[c],
+                                                &decoder->history2[c],
+                                                info->loop_predictor_scale[c]);
             else
                 value = dsp_adpcm_sample(p, position, info->coefficients[c],
-                                         &decoder->history1[c],
-                                         &decoder->history2[c]);
+                                         &decoder->history1[c], &decoder->history2[c]);
             output[n * info->channels + c] = value;
         }
         ++n;
         ++decoder->position;
     }
     *frames_read = n;
+    return ROM3DS_OK;
+}
+
+rom3ds_result cwav_decoder_seek_loop(cwav_decoder *decoder)
+{
+    uint32_t c;
+    if (!decoder || !decoder->info.channels) return ROM3DS_INVALID_ARGUMENT;
+    if (!decoder->info.loops || decoder->info.loop_start >= decoder->info.sample_count)
+        return ROM3DS_INVALID_ARGUMENT;
+    decoder->position = decoder->info.loop_start;
+    decoder->loop_context = 1;
+    for (c = 0; c < decoder->info.channels; ++c) {
+        decoder->history1[c] = decoder->info.loop_history1[c];
+        decoder->history2[c] = decoder->info.loop_history2[c];
+    }
     return ROM3DS_OK;
 }

@@ -52,7 +52,7 @@ static void cwav_fixture(unsigned char *b)
     memcpy(b + 0xc8, samples, sizeof samples);
 }
 
-#define CWSD_FIXTURE_SIZE 0x80
+#define CWSD_FIXTURE_SIZE 0xc0
 #define NAMED_CSAR_FIXTURE_SIZE (0x188 + CWAR_FIXTURE_SIZE + CWSD_FIXTURE_SIZE)
 
 static void cwar_fixture(unsigned char *b)
@@ -79,7 +79,7 @@ static void cwsd_fixture(unsigned char *b)
     b[0x10] = 1;
     wav_put32(b + 0x14, 0x6800);
     wav_put32(b + 0x18, 0x20);
-    wav_put32(b + 0x1c, 0x60);
+    wav_put32(b + 0x1c, CWSD_FIXTURE_SIZE - 0x20);
     memcpy(info, "INFO", 4);
     wav_put32(info + 8, 0x0100);
     wav_put32(info + 0xc, 0x10);
@@ -90,6 +90,8 @@ static void cwsd_fixture(unsigned char *b)
     wav_put32(info + 0x24, 1);          /* wave sounds */
     wav_put32(info + 0x28, 0x4900);
     wav_put32(info + 0x2c, 0xc);
+    wav_put32(info + 0x30, 0x4901);
+    wav_put32(info + 0x34, 0x30);
     wav_put32(info + 0x40, 0x0101);     /* note table reference */
     wav_put32(info + 0x44, 0x18);
     wav_put32(info + 0x48, 1);
@@ -136,6 +138,7 @@ static void csar_named_fixture(unsigned char *b)
         wav_put32(sounds + 4 + i * 8, 0x2200);
         wav_put32(sounds + 8 + i * 8, 0x14 + (uint32_t)i * 0x20);
         wav_put32(sound, 1);            /* played by file 1 */
+        sound[8] = 127;
         wav_put32(sound + 0xc, 0x2202);
         wav_put32(sound + 0x10, 0x1c);
         wav_put32(sound + 0x14, 1);     /* has a name */

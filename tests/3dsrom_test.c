@@ -320,7 +320,7 @@ static void models_fixture(const char *path)
 }
 
 /* Root files: a named sound archive loose and an unnamed one inside a DARC. */
-static void waves_fixture(const char *path)
+static void waves_fixture(const char *path, int loop)
 {
     static const char *const names[] = {"game.bcsar", "pack.arc"};
     unsigned char table[0x100] = {0}, data[0x800] = {0}, value[4];
@@ -331,6 +331,7 @@ static void waves_fixture(const char *path)
 
     fixture(path, 0, 0, 0);
     csar_named_fixture(data);
+    if (loop) data[0x188 + 0x68 + 0x49] = 1;
     sizes[0] = NAMED_CSAR_FIXTURE_SIZE;
     csar_wave_fixture(csar);
     sizes[1] = darc_wrap(data + 0x400, "s", "a.snd", csar, sizeof csar);
@@ -429,7 +430,10 @@ int main(int argc, char **argv)
         models_fixture(path_buffer);
         n = snprintf(path_buffer, sizeof(path_buffer), "%s/cli-waves.3ds", argv[2]);
         CHECK(n > 0 && (size_t)n < sizeof(path_buffer));
-        waves_fixture(path_buffer);
+        waves_fixture(path_buffer, 0);
+        n = snprintf(path_buffer, sizeof(path_buffer), "%s/cli-loop-effect.3ds", argv[2]);
+        CHECK(n > 0 && (size_t)n < sizeof(path_buffer));
+        waves_fixture(path_buffer, 1);
         return 0;
     }
     if (argc == 2) {

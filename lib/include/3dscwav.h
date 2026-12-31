@@ -32,6 +32,10 @@ typedef struct {
     int16_t coefficients[CWAV_MAX_CHANNELS][16];
     int16_t history1[CWAV_MAX_CHANNELS];
     int16_t history2[CWAV_MAX_CHANNELS];
+    /* DSP-ADPCM state at the loop start, when looping. */
+    int16_t loop_history1[CWAV_MAX_CHANNELS];
+    int16_t loop_history2[CWAV_MAX_CHANNELS];
+    uint16_t loop_predictor_scale[CWAV_MAX_CHANNELS];
 } cwav_info;
 
 /* Decoder state; initialize with cwav_decoder_init and do not modify its fields. */
@@ -40,6 +44,7 @@ typedef struct {
     uint32_t position;
     int32_t history1[CWAV_MAX_CHANNELS];
     int32_t history2[CWAV_MAX_CHANNELS];
+    int loop_context;
 } cwav_decoder;
 
 typedef struct {
@@ -84,6 +89,8 @@ rom3ds_result cwav_decoder_init(const cwav_info *info, cwav_decoder *decoder);
  */
 rom3ds_result cwav_decoder_read(cwav_decoder *decoder, int16_t *output,
                                 size_t capacity_frames, size_t *frames_read);
+/* Restarts at the loop point, restoring the stored DSP-ADPCM loop context. */
+rom3ds_result cwav_decoder_seek_loop(cwav_decoder *decoder);
 
 #ifdef __cplusplus
 }
