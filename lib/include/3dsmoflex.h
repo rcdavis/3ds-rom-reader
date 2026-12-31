@@ -39,6 +39,7 @@ typedef struct {
     uint64_t offset;
     uint32_t size;
     uint64_t block_timestamp; /* microseconds, most recent sync block */
+    uint64_t timestamp; /* packet timestamp in microseconds, valid at end_frame */
 } moflex_fragment;
 
 /* Parser state. The callback and its context must remain valid while in use. */
@@ -81,7 +82,19 @@ typedef struct {
     const unsigned char *data;
     size_t size;
     uint64_t first_block_timestamp, last_block_timestamp;
+    uint64_t timestamp; /* packet timestamp in microseconds */
 } moflex_video_frame;
+
+typedef moflex_video_assembler moflex_media_assembler;
+typedef moflex_video_frame moflex_media_packet;
+
+/* Assemble video and audio packets in completion order, skipping data streams.
+ * The buffer limit, lifetime, and error rules match the video assembler. */
+rom3ds_result moflex_media_assembler_open(moflex_reader *reader, size_t max_buffered_bytes,
+                                          moflex_media_assembler **out);
+rom3ds_result moflex_media_assembler_next(moflex_media_assembler *assembler,
+                                          moflex_media_packet *packet, int *available);
+void moflex_media_assembler_close(moflex_media_assembler *assembler);
 
 /*
  * Start at a video-frame boundary, normally immediately after moflex_open.
@@ -96,7 +109,8 @@ rom3ds_result moflex_video_assembler_open(moflex_reader *reader,
 /*
  * Return the next complete encoded video frame, in completion order; skip
  * non-video streams. The frame data is valid until the next call or close.
- * Timestamps are sync-block timestamps, not presentation timestamps.
+ * The first/last block timestamps are not presentation timestamps;
+ * timestamp is the completed packet's timestamp.
  * A clean EOF sets *available to 0; an unfinished video frame is invalid.
  * If the limit is exceeded, returns ROM3DS_LIMIT_EXCEEDED. After an iteration
  * error, close the assembler and reopen the reader.

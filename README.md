@@ -203,7 +203,8 @@ Stream descriptors are indexed by stream ID in `movie.streams` and present
 when `movie.present[id]` is nonzero. Fragments for each stream must be joined
 in order until `end_frame`; they can span blocks and be interleaved with other
 streams. `block_timestamp` is the latest sync-block timestamp, not necessarily
-the fragment's presentation time.
+the fragment's presentation time. The completed packet's `timestamp` is in
+microseconds and is valid when `end_frame` is set.
 
 To assemble encoded video frames across fragments and interleaved streams:
 
@@ -231,6 +232,10 @@ video streams, including the returned frame; exceeding it returns
 `ROM3DS_LIMIT_EXCEEDED`. An unfinished video frame at EOF is invalid.
 Close the assembler and reopen the reader after an iteration error.
 The assembled data remains encoded. MOFLEX audio is not decoded.
+To assemble interleaved audio and video packets instead, use
+`moflex_media_assembler_open`, `moflex_media_assembler_next`, and
+`moflex_media_assembler_close` with `moflex_media_packet`. The limit includes
+both audio and video payloads; data streams are skipped.
 
 ### Mobiclip decoding
 
@@ -613,7 +618,7 @@ Malformed initial descriptors are reported on stderr and in the error log;
 the listing continues and exits nonzero.
 
 With `ROM3DS_ENABLE_MOBICLIP=ON`, export a standalone MOFLEX video as a
-video-only, lossless FFV1 Matroska file:
+lossless FFV1 Matroska file with decoded audio:
 
 ```sh
 ./build/viewer-cli/3dsrom-viewer --export-video "path/to/game.3ds" \
@@ -624,10 +629,14 @@ video-only, lossless FFV1 Matroska file:
 The path must exactly match a RomFS file. By default the first video stream is
 selected. For left-first or right-first interleaved stereo, both views are
 decoded but only the left is written, at half the stored frame rate. Other
-stereo layouts and rotation are not supported. Output uses the declared
-constant frame rate; presentation timestamps are not reconstructed. Audio is
-not exported. An existing output is overwritten (but never the input ROM or
-the error log); an error during writing can leave a partial output.
+stereo layouts and rotation are not supported. Video uses the declared
+constant frame rate; audio packet timestamps are relative to the first video
+packet. The first audio stream, if present, is decoded from mono or stereo
+IMA-ADPCM, FastAudio, or PCM16LE to lossless PCM. Unsupported audio codecs and later
+audio descriptor changes are reported as errors. Audio streams added after the
+initial descriptors are not supported. An existing output is overwritten
+(but never the input ROM or the error log); an error during writing can leave a
+partial output.
 
 Some desktop players need an extra package for FFV1. GStreamer-based players,
 such as COSMIC Media Player, report a missing decoder without the libav plugin

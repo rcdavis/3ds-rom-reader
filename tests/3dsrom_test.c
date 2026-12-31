@@ -197,6 +197,39 @@ static void video_fixture(const char *path)
     CHECK(fclose(f) == 0);
 }
 
+static void moflex_test_bits(unsigned char *data, unsigned *position, uint32_t value,
+                             unsigned count)
+{
+    unsigned i;
+    for (i = 0; i < count; ++i) {
+        unsigned bit = count - i - 1;
+        if (bit < 32 && ((value >> bit) & 1))
+            data[*position / 8] |= (unsigned char)(0x80 >> (*position % 8));
+        ++*position;
+    }
+}
+
+static size_t moflex_test_audio_fragment(unsigned char *out, const unsigned char *data,
+                                          size_t size, int end)
+{
+    unsigned pos = 0;
+    memset(out, 0, size + 8);
+    moflex_test_bits(out, &pos, 1, 2);
+    moflex_test_bits(out, &pos, 2, 2);
+    moflex_test_bits(out, &pos, (unsigned)end, 1);
+    if (end) {
+        moflex_test_bits(out, &pos, 1, 1);
+        moflex_test_bits(out, &pos, 0, 1);
+        moflex_test_bits(out, &pos, 0, 1);
+        moflex_test_bits(out, &pos, 1, 1);
+        moflex_test_bits(out, &pos, 10000, 28);
+    }
+    moflex_test_bits(out, &pos, (uint32_t)size - 1, 13);
+    pos = (pos + 7) / 8;
+    memcpy(out + pos, data, size);
+    return pos + size;
+}
+
 static void video_export_fixture(const char *path)
 {
     /* Four synthetic 16x16 frames: left/right/left/right, 60 stored frames/s. */
@@ -225,7 +258,10 @@ static void video_export_fixture(const char *path)
         0x00, 0x00, 0x00, 0x0f, 0xe0, 0x10, 0xc1, 0xb5, 0x3f, 0xf0, 0xc1, 0xd9,
         0x3f, 0xf0, 0x0f, 0xda, 0xfe, 0x81, 0x00, 0xc0, 0x00
     };
-    unsigned char table[0x100] = {0}, right_video[sizeof video], mono_video[sizeof video], value[4];
+    unsigned char table[0x240] = {0}, right_video[sizeof video], mono_video[sizeof video], value[4];
+    unsigned char audio_video[sizeof video + 300] = {0}, pcm[264] = {0};
+    static const unsigned char audio_descriptor[] = {2, 6, 2, 1, 0, 0x5d, 0xbf, 1};
+    size_t audio_size, fast_size, broken_offset;
     long level3 = 0x1400;
     FILE *f;
     fixture(path, 0, 0, 0);
@@ -237,7 +273,7 @@ static void video_export_fixture(const char *path)
     texture_entry(table + 116, 0, 172, "mono.moflex");
     put32(table + 116 + 8, 2 * sizeof video);
     put32(table + 116 + 16, sizeof video);
-    texture_entry(table + 172, 0, UINT32_MAX, "odd.moflex");
+    texture_entry(table + 172, 0, 228, "odd.moflex");
     put32(table + 172 + 16, 249);
     memcpy(right_video, video, sizeof video);
     right_video[28] = right_video[135] = right_video[218] = 1;
@@ -247,22 +283,76 @@ static void video_export_fixture(const char *path)
     right_video[21] = right_video[128] = right_video[211] = 0xe8;
     memcpy(mono_video, video, sizeof video);
     mono_video[14] = mono_video[121] = mono_video[204] = 1;
+    mono_video[117] = 0x13;
+    mono_video[118] = 0x89;
+    memcpy(audio_video, mono_video, 29);
+    memcpy(audio_video + 29, audio_descriptor, sizeof audio_descriptor);
+    memcpy(audio_video + 37, mono_video + 29, 77);
+    audio_size = 114;
+    pcm[2] = 0xe8; pcm[3] = 0x03;
+    pcm[6] = 0x18; pcm[7] = 0xfc;
+    audio_size += moflex_test_audio_fragment(audio_video + audio_size, pcm, 100, 0);
+    audio_size += moflex_test_audio_fragment(audio_video + audio_size, pcm + 100, 164, 1);
+    memcpy(audio_video + audio_size, mono_video + 106, sizeof video - 106);
+    audio_size += sizeof video - 106;
+    CHECK(audio_size <= sizeof audio_video);
+    texture_entry(table + 228, 0, 284, "audio.moflex");
+    put32(table + 228 + 8, 3 * sizeof video);
+    put32(table + 228 + 16, (uint32_t)audio_size);
+    texture_entry(table + 284, 0, 348, "bad-audio.moflex");
+    put32(table + 284 + 8, (uint32_t)(3 * sizeof video + audio_size));
+    put32(table + 284 + 16, (uint32_t)audio_size);
+    texture_entry(table + 348, 0, 400, "pcm.moflex");
+    put32(table + 348 + 8, (uint32_t)(3 * sizeof video + 2 * audio_size));
+    put32(table + 348 + 16, (uint32_t)audio_size);
+    texture_entry(table + 400, 0, 456, "fast.moflex");
+    put32(table + 400 + 8, (uint32_t)(3 * sizeof video + 3 * audio_size));
+    texture_entry(table + 456, 0, UINT32_MAX, "broken.moflex");
     f = fopen(path, "r+b");
     CHECK(f != NULL);
-    put32(value, 0x800);
+    put32(value, 0x1c00);
     write_at(f, 0x400 + 0x44, value, 4);
     put32(value, sizeof table);
     write_at(f, level3 + 0x20, value, 4);
-    put32(value, 0x180);
+    put32(value, 0x2c0);
     write_at(f, level3 + 0x24, value, 4);
     put32(value, 0);
     write_at(f, level3 + 0x40 + 12, value, 4);
     put32(value, UINT32_MAX);
     write_at(f, level3 + 0x40 + 36, value, 4);
     write_at(f, level3 + 0x80, table, sizeof table);
-    write_at(f, level3 + 0x180, video, sizeof video);
-    write_at(f, level3 + 0x180 + sizeof video, right_video, sizeof right_video);
-    write_at(f, level3 + 0x180 + 2 * sizeof video, mono_video, sizeof mono_video);
+    write_at(f, level3 + 0x2c0, video, sizeof video);
+    write_at(f, level3 + 0x2c0 + sizeof video, right_video, sizeof right_video);
+    write_at(f, level3 + 0x2c0 + 2 * sizeof video, mono_video, sizeof mono_video);
+    write_at(f, level3 + 0x2c0 + 3 * sizeof video, audio_video, audio_size);
+    audio_video[32] = 99;
+    write_at(f, level3 + 0x2c0 + 3 * sizeof video + audio_size, audio_video, audio_size);
+    audio_video[32] = 2;
+    write_at(f, level3 + 0x2c0 + 3 * sizeof video + 2 * audio_size, audio_video, audio_size);
+    audio_video[32] = 0;
+    memset(pcm, 0, sizeof pcm);
+    fast_size = 114;
+    fast_size += moflex_test_audio_fragment(audio_video + fast_size, pcm, 30, 0);
+    fast_size += moflex_test_audio_fragment(audio_video + fast_size, pcm + 30, 50, 1);
+    memcpy(audio_video + fast_size, mono_video + 106, sizeof video - 106);
+    fast_size += sizeof video - 106;
+    put32(value, (uint32_t)fast_size);
+    write_at(f, level3 + 0x80 + 400 + 16, value, 4);
+    write_at(f, level3 + 0x2c0 + 3 * sizeof video + 3 * audio_size, audio_video, fast_size);
+    broken_offset = 3 * sizeof video + 3 * audio_size + fast_size;
+    put32(value, (uint32_t)broken_offset);
+    write_at(f, level3 + 0x80 + 456 + 8, value, 4);
+    put32(value, (uint32_t)audio_size);
+    write_at(f, level3 + 0x80 + 456 + 16, value, 4);
+    audio_video[32] = 1;
+    pcm[0] = 89;
+    fast_size = 114;
+    fast_size += moflex_test_audio_fragment(audio_video + fast_size, pcm, 100, 0);
+    fast_size += moflex_test_audio_fragment(audio_video + fast_size, pcm + 100, 164, 1);
+    memcpy(audio_video + fast_size, mono_video + 106, sizeof video - 106);
+    fast_size += sizeof video - 106;
+    CHECK(fast_size == audio_size);
+    write_at(f, level3 + 0x2c0 + broken_offset, audio_video, audio_size);
     CHECK(fclose(f) == 0);
 }
 

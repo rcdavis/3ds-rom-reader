@@ -166,6 +166,21 @@ static rom3ds_result bit_length(bit_reader *b, unsigned *length)
     return ROM3DS_OK;
 }
 
+static rom3ds_result timestamp_bits(bit_reader *b, unsigned count, uint64_t *value)
+{
+    uint64_t v = 0;
+    unsigned i;
+    for (i = 0; i < count; ++i) {
+        uint32_t bit;
+        rom3ds_result result = bits(b, 1, &bit);
+        if (result != ROM3DS_OK) return result;
+        if (i + 64 < count && bit) return ROM3DS_INVALID_FORMAT;
+        v = (v << 1) | bit;
+    }
+    *value = v;
+    return ROM3DS_OK;
+}
+
 rom3ds_result moflex_next(moflex_reader *r, moflex_fragment *fragment, int *available)
 {
     rom3ds_result result;
@@ -203,7 +218,8 @@ rom3ds_result moflex_next(moflex_reader *r, moflex_fragment *fragment, int *avai
             if (result != ROM3DS_OK) return result;
             if (first) {
                 bit_reader b;
-                uint32_t stream, end_frame, ignored, size;
+                uint32_t stream, end_frame, ignored, sign, size;
+                uint64_t delta = 0, timestamp = 0;
                 unsigned count;
                 --r->cursor;
                 memset(&b, 0, sizeof b);
@@ -217,10 +233,18 @@ rom3ds_result moflex_next(moflex_reader *r, moflex_fragment *fragment, int *avai
                 if (end_frame) {
                     result = bit_length(&b, &count);
                     if (result == ROM3DS_OK) result = bits(&b, count, &ignored);
-                    if (result == ROM3DS_OK) result = bits(&b, 1, &ignored);
+                    if (result == ROM3DS_OK) result = bits(&b, 1, &sign);
                     if (result == ROM3DS_OK) result = bit_length(&b, &count);
-                    if (result == ROM3DS_OK) result = bits(&b, count * 2 + 26, &ignored);
+                    if (result == ROM3DS_OK)
+                        result = timestamp_bits(&b, count * 2 + 26, &delta);
                     if (result != ROM3DS_OK) return result;
+                    if (sign) {
+                        if (delta > r->timestamp) return ROM3DS_INVALID_FORMAT;
+                        timestamp = r->timestamp - delta;
+                    } else {
+                        if (delta > UINT64_MAX - r->timestamp) return ROM3DS_INVALID_FORMAT;
+                        timestamp = r->timestamp + delta;
+                    }
                 }
                 result = bits(&b, 13, &size);
                 if (result != ROM3DS_OK) return result;
@@ -231,6 +255,7 @@ rom3ds_result moflex_next(moflex_reader *r, moflex_fragment *fragment, int *avai
                 fragment->offset = r->cursor;
                 fragment->size = size;
                 fragment->block_timestamp = r->timestamp;
+                fragment->timestamp = timestamp;
                 r->cursor += size;
                 *available = 1;
                 return ROM3DS_OK;
@@ -255,6 +280,7 @@ struct moflex_video_assembler {
     unsigned char *returned;
     size_t returned_capacity;
     rom3ds_result error;
+    int include_audio;
 };
 
 rom3ds_result moflex_video_assembler_open(moflex_reader *reader, size_t max_buffered_bytes,
@@ -270,6 +296,14 @@ rom3ds_result moflex_video_assembler_open(moflex_reader *reader, size_t max_buff
     assembler->limit = max_buffered_bytes;
     *out = assembler;
     return ROM3DS_OK;
+}
+
+rom3ds_result moflex_media_assembler_open(moflex_reader *reader, size_t max_buffered_bytes,
+                                          moflex_media_assembler **out)
+{
+    rom3ds_result result = moflex_video_assembler_open(reader, max_buffered_bytes, out);
+    if (result == ROM3DS_OK) (*out)->include_audio = 1;
+    return result;
 }
 
 rom3ds_result moflex_video_assembler_next(moflex_video_assembler *a,
@@ -307,7 +341,8 @@ rom3ds_result moflex_video_assembler_next(moflex_video_assembler *a,
         }
         p = &a->pending[fragment.stream_id];
         stream = &a->reader->streams[fragment.stream_id];
-        if (stream->type != MOFLEX_VIDEO && stream->type != MOFLEX_VIDEO_STEREO) {
+        if (stream->type != MOFLEX_VIDEO && stream->type != MOFLEX_VIDEO_STEREO &&
+            !(a->include_audio && stream->type == MOFLEX_AUDIO)) {
             if (p->size) {
                 result = ROM3DS_INVALID_FORMAT;
                 break;
@@ -317,6 +352,17 @@ rom3ds_result moflex_video_assembler_next(moflex_video_assembler *a,
         if (!p->size) {
             p->stream = *stream;
             p->first_timestamp = fragment.block_timestamp;
+        } else if (p->stream.type != stream->type ||
+                   p->stream.descriptor_type != stream->descriptor_type ||
+                   p->stream.codec != stream->codec ||
+                   p->stream.stereo_layout != stream->stereo_layout ||
+                   p->stream.width != stream->width || p->stream.height != stream->height ||
+                   p->stream.timebase_num != stream->timebase_num ||
+                   p->stream.timebase_den != stream->timebase_den ||
+                   p->stream.sample_rate != stream->sample_rate ||
+                   p->stream.channels != stream->channels) {
+            result = ROM3DS_INVALID_FORMAT;
+            break;
         }
         maximum = a->limit - (a->allocated - p->capacity);
         if (fragment.size > maximum - p->size) {
@@ -352,6 +398,7 @@ rom3ds_result moflex_video_assembler_next(moflex_video_assembler *a,
             frame->size = p->size;
             frame->first_block_timestamp = p->first_timestamp;
             frame->last_block_timestamp = fragment.block_timestamp;
+            frame->timestamp = fragment.timestamp;
             a->returned = p->data;
             a->returned_capacity = p->capacity;
             memset(p, 0, sizeof *p);
@@ -361,6 +408,17 @@ rom3ds_result moflex_video_assembler_next(moflex_video_assembler *a,
     }
     a->error = result;
     return result;
+}
+
+rom3ds_result moflex_media_assembler_next(moflex_media_assembler *assembler,
+                                          moflex_media_packet *packet, int *available)
+{
+    return moflex_video_assembler_next(assembler, packet, available);
+}
+
+void moflex_media_assembler_close(moflex_media_assembler *assembler)
+{
+    moflex_video_assembler_close(assembler);
 }
 
 void moflex_video_assembler_close(moflex_video_assembler *assembler)

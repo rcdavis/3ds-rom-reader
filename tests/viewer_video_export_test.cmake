@@ -14,7 +14,7 @@ if(NOT status STREQUAL "0")
     message(FATAL_ERROR "Fixture generation failed: ${error}")
 endif()
 
-foreach(eye IN ITEMS stereo right mono)
+foreach(eye IN ITEMS stereo right mono audio pcm fast)
     if(eye STREQUAL "stereo")
         set(stream_arg)
     else()
@@ -33,6 +33,8 @@ foreach(eye IN ITEMS stereo right mono)
         set(layout left-first)
     elseif(eye STREQUAL "right")
         set(layout right-first)
+    elseif(eye STREQUAL "audio" OR eye STREQUAL "pcm" OR eye STREQUAL "fast")
+        set(layout "${eye}")
     else()
         set(layout mono)
     endif()
@@ -42,6 +44,23 @@ foreach(eye IN ITEMS stereo right mono)
         message(FATAL_ERROR "Exported video verification failed: ${status}, ${error}")
     endif()
 endforeach()
+
+execute_process(COMMAND "${VIEWER}" --export-video "${work_dir}/cli-export-video.3ds"
+    /bad-audio.moflex "${work_dir}/bad-audio.mkv"
+    WORKING_DIRECTORY "${work_dir}" RESULT_VARIABLE status ERROR_VARIABLE error OUTPUT_QUIET)
+if(status STREQUAL "0" OR NOT error MATCHES "opening audio decoder"
+   OR EXISTS "${work_dir}/bad-audio.mkv")
+    message(FATAL_ERROR "Unsupported audio was not rejected: ${error}")
+endif()
+check_log("${error}")
+
+execute_process(COMMAND "${VIEWER}" --export-video "${work_dir}/cli-export-video.3ds"
+    /broken.moflex "${work_dir}/broken.mkv"
+    WORKING_DIRECTORY "${work_dir}" RESULT_VARIABLE status ERROR_VARIABLE error OUTPUT_QUIET)
+if(status STREQUAL "0" OR NOT error MATCHES "decoding or writing audio")
+    message(FATAL_ERROR "Malformed audio was not rejected: ${error}")
+endif()
+check_log("${error}")
 
 execute_process(COMMAND "${VIEWER}" --export-video "${work_dir}/cli-export-video.3ds"
     /odd.moflex "${work_dir}/odd.mkv"
@@ -118,6 +137,7 @@ file(REMOVE "${work_dir}/cli-valid.3ds" "${work_dir}/cli-encrypted.3ds"
     "${work_dir}/cli-textures.3ds" "${work_dir}/cli-texture-info.3ds"
     "${work_dir}/cli-models.3ds" "${work_dir}/cli-videos.3ds"
     "${work_dir}/cli-export-video.3ds" "${work_dir}/stereo.mkv"
-    "${work_dir}/right.mkv" "${work_dir}/mono.mkv" "${work_dir}/odd.mkv"
+    "${work_dir}/right.mkv" "${work_dir}/mono.mkv" "${work_dir}/audio.mkv"
+    "${work_dir}/pcm.mkv" "${work_dir}/fast.mkv" "${work_dir}/odd.mkv" "${work_dir}/broken.mkv"
     "${work_dir}/unchanged.mkv"
     "${work_dir}/3dsrom-viewer-error.log")
